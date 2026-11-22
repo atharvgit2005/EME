@@ -146,24 +146,6 @@ class StudioServer {
       if (!result.success) throw Error(result.error);
       durableWrite(this.projectPath, result.project);
     }
-    try {
-      const activeProj = this.project();
-      if (activeProj?.id) {
-        const activeFile = path.join(this.projectsDir, `${activeProj.id}.json`);
-        if (!fs.existsSync(activeFile)) durableWrite(activeFile, activeProj);
-      }
-    } catch {}
-    try {
-      const canonicalDir = path.join(ROOT, "projects");
-      if (fs.existsSync(canonicalDir)) {
-        for (const file of fs.readdirSync(canonicalDir)) {
-          if (file.endsWith(".json")) {
-            const dest = path.join(this.projectsDir, file);
-            if (!fs.existsSync(dest)) fs.copyFileSync(path.join(canonicalDir, file), dest);
-          }
-        }
-      }
-    } catch {}
     if (["RENDERING", "CANCELLING"].includes(this.state.render?.status)) {
       const previous=this.state.render;
       this.state.render={...previous,status:'INTERRUPTED',finishedAt:new Date().toISOString(),message:'The previous render stopped. Your project is safe; export again.'};
@@ -256,10 +238,6 @@ class StudioServer {
     const list = [];
     const activeProject = this.project();
     const seenIds = new Set();
-    if (activeProject?.id) {
-      seenIds.add(activeProject.id);
-      list.push(this.projectSummary(activeProject, true, this.projectPath));
-    }
     if (fs.existsSync(this.projectsDir)) {
       const files = fs.readdirSync(this.projectsDir);
       for (const file of files) {
@@ -270,7 +248,7 @@ class StudioServer {
           if (raw && typeof raw === "object" && raw.id) {
             if (seenIds.has(raw.id)) continue;
             seenIds.add(raw.id);
-            list.push(this.projectSummary(raw, false, filePath));
+            list.push(this.projectSummary(raw, raw.id === activeProject?.id, filePath));
           }
         } catch {}
       }
