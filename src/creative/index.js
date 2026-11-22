@@ -8,6 +8,9 @@ const { CreativePlanValidator, CreativePlanErrorCodes } = require('./schema-vali
 const { CreativePlanCompiler } = require('./creative-plan-compiler.js');
 const { PlanStore } = require('./plan-store.js');
 const { ReframingEngine } = require('./reframing-engine.js');
+const EditGrounding = require('./edit-grounding.js');
+const PortraitFraming = require('./portrait-framing.js');
+const { PortraitAnalysisService } = require('../portrait/service.js');
 const { CompositionRenderer, SUPPORTED_CAPABILITIES, EXPLICITLY_UNSUPPORTED_CAPABILITIES } = require('./composition-renderer.js');
 const { CurvedTypography } = require('./curved-typography.js');
 const { AudioCatalog, AudioSelector } = require('./audio-catalog.js');
@@ -25,6 +28,11 @@ module.exports = {
   CreativePlanCompiler,
   PlanStore,
   ReframingEngine,
+  EditGrounding,
+  PortraitFraming,
+  PortraitAnalysisService,
+  ...require('./tool-plan'),
+  previewGaze: require('../portrait/gaze').previewGaze,
   CompositionRenderer,
   CurvedTypography,
   AudioCatalog,

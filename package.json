@@ -11,7 +11,9 @@
     "eme-studio-mcp": "bin/eme-studio-mcp.js",
     "eme-tigergraph": "bin/eme-tigergraph.js",
     "eme-scene": "bin/eme-scene.js",
-    "eme-sfx": "bin/eme-sfx.js"
+    "eme-sfx": "bin/eme-sfx.js",
+    "eme-portrait": "bin/eme-portrait.js",
+    "eme-tool-plan": "bin/eme-tool-plan.js"
   },
   "files": [
     "bin/",
@@ -22,19 +24,25 @@
     "THIRD_PARTY_NOTICES.md",
     "docs/studio/",
     "config/tigergraph.env.example",
+    "config/partners.env.example",
     "scripts/studio-agent-call.cjs",
     "requirements/scene-m3.txt",
     "scripts/render-scene-preview.py",
     "experiments/visual-temporal-state/src/tracker/proposals.py",
     "experiments/visual-temporal-state/src/tracker/kalman.py",
     "experiments/visual-temporal-state/src/tracker/camera.py",
-    "experiments/visual-temporal-state/src/propagation/flow_warper.py"
+    "experiments/visual-temporal-state/src/propagation/flow_warper.py",
+    "requirements/portrait.txt",
+    "scripts/setup-portrait.py",
+    "docs/portraits/",
+    "requirements/gaze.txt",
+    "scripts/setup-gaze.py"
   ],
   "engines": {
     "node": ">=20.20.1"
   },
   "scripts": {
-    "test": "npm run test:remediation && npm run test:studio && npm run test:scene && npm run test:placement && npm run test:editor && npm run test:design && npm run test:tigergraph && npm run test:sfx",
+    "test": "npm run test:remediation && npm run test:studio && npm run test:partners && npm run test:scene && npm run test:placement && npm run test:editor && npm run test:editor-core && npm run test:design && npm run test:tigergraph && npm run test:sfx",
     "doctor": "node bin/eme.js doctor",
     "capabilities": "node bin/eme.js capabilities",
     "validate:schema": "node tools/validate-schema.js",
@@ -48,6 +56,7 @@
     "test:portable": "node scripts/verify-portable-inputs.cjs",
     "start": "node bin/eme-studio.js",
     "studio": "node bin/eme-studio.js",
+    "test:partners": "node --test tests/partner-integrations.test.js",
     "test:studio": "node --test tests/studio.test.js",
     "test:legacy": "node --test tests/*.test.js tests/**/*.test.js",
     "test:scene": "node --test tests/scene.test.js",
@@ -64,7 +73,11 @@
     "graph:verify": "node bin/eme-tigergraph.js verify",
     "verify:scene:m3": "node scripts/verify-scene-m3.cjs",
     "test:sfx": "node --test tests/audio-sfx-engine.test.js tests/sfx-templates.test.js",
-    "benchmark:sfx": "node scripts/benchmark-sfx.cjs"
+    "benchmark:sfx": "node scripts/benchmark-sfx.cjs",
+    "setup:portrait": "python3.12 scripts/setup-portrait.py",
+    "test:portrait": "node --test tests/portrait-analysis.test.js tests/portrait-edit.test.js tests/portrait-native.test.js tests/portrait-framing.test.js tests/portrait-normalization.test.js tests/portrait-tracking.test.js tests/portrait-gaze.test.js",
+    "setup:gaze": "python3.12 scripts/setup-gaze.py",
+    "test:editor-core": "node scripts/verify-editor-core.cjs"
   },
   "keywords": [
     "video-editing",

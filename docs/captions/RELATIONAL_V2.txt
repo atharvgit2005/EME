@@ -1,0 +1,29 @@
+EME relational captions: development tool contract
+
+Entry point: EME/bin/eme-relational-captions.py
+Shared schema, strict JSON parser and semantic validator: src/captions/caption_contract.py
+Renderer: src/captions/relational.py
+Requires the existing caption runtime (OpenCV, NumPy, Pillow, ffmpeg) plus jsonschema==4.26.0.
+
+The model generates the complete plan: wording, font/color/size, anchor, track ID,
+relation, gap, cue timing and animation keyframes. The runtime never reads the
+editing brief to pick a placement and never repairs the model's JSON.
+
+Screen anchor: normalized center, track_id=null, relation=none.
+Object anchor: exact measured track ID, relation above/below/left/right and gap_px.
+The relation measures clearance between object and rendered text edges. Object
+scaling cannot shrink the font. Center is unused for object placement. The actual
+rendered text dimensions (including the animation scale) determine its position.
+Keyframes apply after relational placement; inappropriate dx/dy may violate the
+brief and must be counted as a model error. Frame-edge containment is logged and
+can likewise cause a placement failure; successful encoding is not semantic success.
+
+The same schema is passed to the prompt and optional LM Format Enforcer decoding.
+Decoding may filter tokens for structure and available metadata; it does not select
+the requested anchor or relation. All permitted anchors and relations remain legal.
+Ordinary and constrained inference must be reported separately. Neither changes
+weights or proves learned visual understanding. No prose stripping or JSON repair.
+
+Do not promote cinematic taste, masking, or mixed-font typography based on this
+placement test. This contract currently renders one font per title; advanced v25
+and v26 typography tools remain separate. Source clips in v28 are silent proxies.

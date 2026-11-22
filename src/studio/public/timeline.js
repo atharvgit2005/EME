@@ -9,7 +9,7 @@
     scrubbing = false,
     lastPress = null,
     lastKey = "",
-    waveCache = new Map();
+    waveCache = new Map(), selectedIds = new Set(), primarySeen = null;
   const scroll = $("timeline-scroll"),
     content = $("timeline-content");
   const frame = () =>
@@ -74,31 +74,53 @@
       await editorCommand("edit", { edit: { baseRevision: state.project.revision, linked, ...body } });
     });
   }
-  function select(id, seekToClip = false) {
-    selection = id;
-    document.querySelectorAll("[data-clip]").forEach((el) => {
-      const selected = el.dataset.clip === id;
-      el.classList.toggle("selected", selected);
-      el.setAttribute("aria-pressed", String(selected));
-    });
-    const c = state.project.clips.find((c) => c.id === id);
-    $("selection-label").textContent = c
-      ? `${c.type.toUpperCase()} · ${clipName(c).replaceAll("\n", " ")} · ${timecode(seconds(c.durationTicks))}`
-      : "Select a clip · drag to move · drag an edge to trim";
-    if (c && seekToClip) {
-      mode = "source";
-      renderPreview();
-      seek(seconds(c.startTick));
-    }
-    window.emeInspector?.render();
-    panel("inspector");
-    updateButtons();
+  function syncSelection() {
+    if(selection!==primarySeen){selectedIds=new Set(selection?[selection]:[]);primarySeen=selection;}
+    selectedIds=new Set([...selectedIds].filter(id=>state?.project.clips.some(c=>c.id===id)));
   }
+  function effectiveIds() {
+    syncSelection();
+    if(!selectedIds.size)return [];
+    try{return window.emeClipSelection.resolve(state.project,[...selectedIds],{linked});}
+    catch{return [...selectedIds];}
+  }
+  function selectionLabel() {
+    const ids=effectiveIds(), c=state.project.clips.find(c=>c.id===selection);
+    return ids.length>1?`${ids.length} clips selected · Shift/Cmd click to add · drag to move together`:
+      c?`${c.type.toUpperCase()} · ${clipName(c).replaceAll("\n", " ")} · ${timecode(seconds(c.durationTicks))}`:
+      "Select a clip · Shift/Cmd click for multiple · drag an edge to trim";
+  }
+  function select(id, seekToClip = false, gesture = {}) {
+    syncSelection();
+    if(gesture.toggle){if(selectedIds.has(id))selectedIds.delete(id);else selectedIds.add(id);}
+    else if(gesture.add)selectedIds.add(id);
+    else if(!gesture.retain||!effectiveIds().includes(id))selectedIds=new Set(id?[id]:[]);
+    selection=selectedIds.has(id)?id:([...selectedIds].at(-1)||null);primarySeen=selection;
+    const ids=new Set(effectiveIds());
+    document.querySelectorAll("[data-clip]").forEach(el=>{const yes=ids.has(el.dataset.clip);el.classList.toggle("selected",yes);el.setAttribute("aria-pressed",String(yes));});
+    $("selection-label").textContent=selectionLabel();
+    const c=state.project.clips.find(c=>c.id===id);
+    if(c&&seekToClip){mode="source";renderPreview();seek(seconds(c.startTick));}
+    window.emeInspector?.render();panel("inspector");updateButtons();
+  }
+  async function duplicateSelection() {
+    const ids=effectiveIds(), clips=state.project.clips.filter(c=>ids.includes(c.id));if(!clips.length)return;
+    const before=new Set(state.project.clips.map(c=>c.id));
+    const deltaTicks=Math.max(...clips.map(c=>c.startTick+c.durationTicks))-Math.min(...clips.map(c=>c.startTick));
+    if(await edit({action:'duplicate_selection',clipIds:[...selectedIds],deltaTicks})){
+      const added=state.project.clips.filter(c=>!before.has(c.id));selectedIds=new Set(added.map(c=>c.id));selection=added[0]?.id||null;primarySeen=selection;render(true);window.emeInspector?.render();
+    }
+  }
+  function groupSelection(){const ids=effectiveIds().filter(id=>state.project.clips.find(c=>c.id===id)?.type!=='audio');if(ids.length<2)return;edit({action:'group_layers',clipId:ids[0],clipIds:ids,name:'Layer group'});}
   function updateButtons() {
     const c = state?.project.clips.find((c) => c.id === selection),
       busy = working || state?.busy || state?.proposal;
     for (const id of ["split-clip", "delete-clip"])
       $(id).disabled = !c || !!busy;
+    const ids=effectiveIds(),blocked=ids.some(id=>{const c=state.project.clips.find(c=>c.id===id);return c?.metadata?.protected||c?.metadata?.editable===false||state.project.tracks.find(t=>t.id===c?.trackId)?.locked;});
+    for(const id of ['delete-clip','duplicate-selection','group-selection'])if($(id))$(id).disabled=!ids.length||!!busy||blocked;
+    if($('group-selection'))$('group-selection').disabled ||= ids.filter(id=>state.project.clips.find(c=>c.id===id)?.type!=='audio').length<2;
+    $("split-clip").disabled ||= selectedIds.size>1;
     const at = quantize(cursor * TICKS);
     $("split-clip").disabled ||= !!c?.properties?.subject_safe || !!c && (at <= c.startTick || at >= c.startTick + c.durationTicks);
     for (const id of ["split-clip", "delete-clip"])
@@ -167,6 +189,12 @@
       waveCache.get(id).then((data) => drawWave(el, clip, data));
     }
   }
+  function cancelTimelineDrag() {
+    drag=null;scrubbing=false;$("timeline-ghost").hidden=true;$("snap-line").hidden=true;
+  }
+  function staleDrag() {
+    return drag && (drag.revision!==state.project.revision || drag.linked!==linked || drag.scale!==pixelsPerSecond || drag.ids.length!==selectedIds.size || drag.ids.some(id=>!selectedIds.has(id)));
+  }
   function render(force = false) {
     if (!state) return;
     const p = state.project,
@@ -175,7 +203,9 @@
       width = Math.max(300, scroll.clientWidth),
       oldScale = pixelsPerSecond;
     pixelsPerSecond = (width / Math.max(0.25, length)) * Math.pow(2, zoom / 20);
-    const key = [p.revision, zoom, width, selection].join(":");
+    if(staleDrag())cancelTimelineDrag();
+    const selectedSet=new Set(effectiveIds());
+    const key = [p.revision, zoom, width, selection,[...selectedSet].join(",")].join(":");
     if (key === lastKey && !force) {
       updateButtons();
       return;
@@ -241,8 +271,8 @@
                 const media = state.media.find(
                     (m) => m.id === c.source?.assetId,
                   ),
-                  isSelected = c.id === selection;
-                return `<button class="clip ${c.type} ${isSelected ? "selected" : ""}" data-clip="${escape(c.id)}" aria-label="${escape(c.type + ": " + clipName(c).replaceAll("\n", " "))}" aria-pressed="${isSelected}" title="${escape(clipName(c))} · ${timecode(seconds(c.startTick))} — ${timecode(seconds(c.startTick + c.durationTicks))}" style="left:${seconds(c.startTick) * pixelsPerSecond}px;width:${Math.max(4, seconds(c.durationTicks) * pixelsPerSecond)}px">${media?.type === "video" ? `<span class="clip-thumb" style="background-image:url('/api/media/${encodeURIComponent(media.id)}?poster')"></span>` : ""}<span class="clip-title"><span class="clip-kind">${c.type === "text" ? "T" : c.type === "audio" ? "♫" : "▣"}</span>${escape(clipName(c).replaceAll("\n", " "))}</span>${c.type === "audio" ? `<canvas class="clip-waveform" data-wave="${escape(c.id)}"></canvas>` : `<span class="clip-duration">${timecode(seconds(c.durationTicks))}</span>`}<span class="trim-handle start" data-edge="start" title="Trim start"></span><span class="trim-handle end" data-edge="end" title="Trim end"></span></button>`;
+                  isSelected = selectedSet.has(c.id);
+                return `<button class="clip ${c.type} ${isSelected ? "selected" : ""}" data-clip="${escape(c.id)}" aria-label="${escape(c.type + ": " + clipName(c).replaceAll("\n", " "))}" aria-pressed="${isSelected}" title="${escape(clipName(c))} · ${timecode(seconds(c.startTick))} — ${timecode(seconds(c.startTick + c.durationTicks))}" style="left:${seconds(c.startTick) * pixelsPerSecond}px;width:${Math.max(4, seconds(c.durationTicks) * pixelsPerSecond)}px">${["video","image"].includes(media?.type) ? `<span class="clip-thumb" style="background-image:url('/api/media/${encodeURIComponent(media.id)}${media.type==="video"?"?poster":""}')"></span>` : ""}<span class="clip-title"><span class="clip-kind">${c.type === "text" ? "T" : c.type === "audio" ? "♫" : "▣"}</span>${escape(clipName(c).replaceAll("\n", " "))}</span>${c.type === "audio" ? `<canvas class="clip-waveform" data-wave="${escape(c.id)}"></canvas>` : `<span class="clip-duration">${timecode(seconds(c.durationTicks))}</span>`}<span class="trim-handle start" data-edge="start" title="Trim start"></span><span class="trim-handle end" data-edge="end" title="Trim end"></span></button>`;
               })
               .join("")}</div></div>`,
         )
@@ -254,10 +284,7 @@
     );
     content.style.minHeight =
       Math.max(scroll.clientHeight, usableRows + 34) + "px";
-    const selectedClip = p.clips.find(c => c.id === selection);
-    $("selection-label").textContent = selectedClip
-      ? `${selectedClip.type.toUpperCase()} · ${clipName(selectedClip).replaceAll("\n", " ")} · ${timecode(seconds(selectedClip.durationTicks))}`
-      : "Select a clip · drag to move · drag an edge to trim";
+    $("selection-label").textContent=selectionLabel();
     $("revision").textContent = "Revision " + p.revision;
     $("timeline-scale").textContent =
       zoom === 0
@@ -278,7 +305,7 @@
         }),
     );
     document.querySelectorAll("[data-clip]").forEach((b) => {
-      b.onclick = () => select(b.dataset.clip);
+      b.onclick = e => { if(e.detail===0)select(b.dataset.clip,false,{toggle:e.metaKey||e.ctrlKey,add:e.shiftKey}); };
       b.ondblclick = () => select(b.dataset.clip, true);
       b.onkeydown = (e) => {
         if (e.key === "Enter") {
@@ -311,7 +338,7 @@
     const targets = [0, quantize(cursor * TICKS)];
     for (const c of state.project.clips)
       if (
-        c.id !== clip.id &&
+        !effectiveIds().includes(c.id) &&
         !(
           linked &&
           c.startTick === clip.startTick &&
@@ -356,12 +383,13 @@
     // Pointer capture can retarget click/dblclick to the scroll container.
     const doublePress = lastPress?.id === c.id && e.timeStamp - lastPress.time < 400 && Math.abs(e.clientX - lastPress.x) < 5;
     lastPress = { id: c.id, time: e.timeStamp, x: e.clientX };
-    if (doublePress && tool === "select" && !e.target.closest("[data-edge]")) {
+    if (doublePress && !e.shiftKey && !e.metaKey && !e.ctrlKey && tool === "select" && !e.target.closest("[data-edge]")) {
       lastPress = null;
       select(c.id, true);
       return;
     }
-    select(c.id);
+    select(c.id,false,{toggle:e.metaKey||e.ctrlKey,add:e.shiftKey,retain:true});
+    if(e.metaKey||e.ctrlKey||e.shiftKey)return;
     if (state.busy || working || state.proposal) return;
     const track = state.project.tracks.find((t) => t.id === c.trackId);
     if (track.locked) {
@@ -369,6 +397,7 @@
       return;
     }
     const edge = e.target.closest("[data-edge]")?.dataset.edge;
+    if(edge && selectedIds.size>1)select(c.id);
     if (tool === "blade" && !edge) {
       const atTick = tickAt(e.clientX);
       seek(seconds(atTick));
@@ -376,12 +405,16 @@
       return;
     }
     drag = {
+      revision:state.project.revision,linked,scale:pixelsPerSecond,
       clip: structuredClone(c),
+      ids:[...selectedIds],
+      effective:state.project.clips.filter(c=>effectiveIds().includes(c.id)),
       element: el,
       startX: e.clientX,
       scrollLeft: scroll.scrollLeft,
       action: edge ? "trim_" + edge : "move",
       changed: false,
+      collapseOnClick: selectedIds.size>1,
       tick: c.startTick,
       targetTrackId: c.trackId,
     };
@@ -398,6 +431,7 @@
       return;
     }
     if (!drag) return;
+    if(staleDrag()){cancelTimelineDrag();return;}
     const d = drag,
       c = d.clip,
       delta = quantize(
@@ -414,11 +448,10 @@
     );
     let result = snap(tick, c, d.action);
     tick = result.tick;
-    if (d.action === "move")
-      tick = Math.max(
-        0,
-        Math.min(state.project.timebase.durationTicks - c.durationTicks, tick),
-      );
+    if (d.action === "move") {
+      const low=Math.min(...d.effective.map(c=>c.startTick)),high=Math.max(...d.effective.map(c=>c.startTick+c.durationTicks));
+      tick=c.startTick+Math.max(-low,Math.min(state.project.timebase.durationTicks-high,tick-c.startTick));
+    }
     if (d.action === "trim_start")
       tick = Math.min(
         c.startTick +
@@ -436,7 +469,7 @@
     const hover = document
       .elementFromPoint(e.clientX, e.clientY)
       ?.closest("[data-track]");
-    if (d.action === "move" && hover) {
+    if (d.action === "move" && d.ids.length===1 && hover) {
       const t = state.project.tracks.find((t) => t.id === hover.dataset.track);
       if (t && !t.locked && (c.type === "audio") === (t.kind === "audio"))
         d.targetTrackId = t.id;
@@ -459,7 +492,7 @@
       Math.max(2, seconds(end - start) * pixelsPerSecond) + "px";
     ghost.style.top = (row?.offsetTop || 0) + 40 + "px";
     ghost.querySelector("span").textContent =
-      `${d.action.replace("_", " ")} · ${timecode(seconds(tick))}`;
+      `${d.action.replace("_", " ")}${d.action==="move"?" "+d.effective.length+" clips":""} · ${timecode(seconds(tick))}`;
     $("snap-line").hidden = result.guide === undefined;
     $("snap-line").style.left =
       seconds(result.guide || 0) * pixelsPerSecond + "px";
@@ -471,27 +504,23 @@
   scroll.onpointerup = (e) => {
     scrubbing = false;
     if (!drag) return;
+    if(staleDrag()){cancelTimelineDrag();return;}
     const d = drag;
     drag = null;
     $("timeline-ghost").hidden = true;
     $("snap-line").hidden = true;
-    if (!d.changed) return;
+    if (!d.changed) {if(d.collapseOnClick)select(d.clip.id);return;}
     const body = { action: d.action, clipId: d.clip.id };
     if (d.action === "move") {
-      body.startTick = d.tick;
-      body.targetTrackId = d.targetTrackId;
+      body.action="move_selection";delete body.clipId;body.clipIds=d.ids;body.deltaTicks=d.tick-d.clip.startTick;
+      if(d.ids.length===1)body.targetTrackId = d.targetTrackId;
       if (d.tick === d.clip.startTick && d.targetTrackId === d.clip.trackId)
         return;
     } else if (d.action === "trim_start") body.startTick = d.tick;
     else body.endTick = d.tick;
     edit(body);
   };
-  scroll.onpointercancel = () => {
-    scrubbing = false;
-    drag = null;
-    $("timeline-ghost").hidden = true;
-    $("snap-line").hidden = true;
-  };
+  scroll.onpointercancel = cancelTimelineDrag;
   scroll.onscroll = () => {
     $("track-headers").style.transform = `translateY(${-scroll.scrollTop}px)`;
   };
@@ -539,7 +568,8 @@
       atTick: quantize(cursor * TICKS),
     });
   $("delete-clip").onclick = () =>
-    selection && edit({ action: "delete", clipId: selection });
+    selectedIds.size && edit({ action: "delete_selection", clipIds: [...selectedIds] });
+  for(const [id,label,fn] of [["duplicate-selection","Duplicate",duplicateSelection],["group-selection","Group",groupSelection]]){const b=document.createElement("button");b.id=id;b.innerHTML=id==='duplicate-selection'?'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="1"/><path d="M16 8V4H4v12h4"/></svg>':'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="1" stroke-dasharray="3 2"/><rect x="6" y="6" width="7" height="7"/><rect x="11" y="11" width="7" height="7"/></svg>';b.title=label+" selected clips";b.setAttribute('aria-label',label+' selected clips');b.className=$("delete-clip").className;$("delete-clip").after(b);b.onclick=fn;}
   $("tool-select").onclick = () => setTool("select");
   $("tool-blade").onclick = () => setTool("blade");
   $("snap-toggle").onclick = () => {
@@ -551,10 +581,11 @@
     linked = !linked;
     $("link-toggle").classList.toggle("selected", linked);
     $("link-toggle").setAttribute("aria-pressed", String(linked));
+    render(true);
     toast(
       linked
         ? "Source audio edits stay linked."
-        : "Only the selected clip will be edited.",
+        : "Audio linking off; captions and layer groups remain together.",
     );
   };
   $("timeline-zoom").oninput = () => render(true);
@@ -670,6 +701,9 @@
       $("split-clip").click();
       return;
     }
+    if(command&&key==='a'){e.preventDefault();selectedIds=new Set(state.project.clips.map(c=>c.id));selection=[...selectedIds][0]||null;primarySeen=selection;render(true);window.emeInspector?.render();return;}
+    if(command&&key==='d'){e.preventDefault();$('duplicate-selection').click();return;}
+    if(command&&key==='g'){e.preventDefault();$('group-selection').click();return;}
     if (command) return;
     if (key === " ") {
       e.preventDefault();
@@ -686,12 +720,9 @@
       if (e.altKey && selection) {
         const c = state.project.clips.find((c) => c.id === selection);
         edit({
-          action: "move",
-          clipId: selection,
-          startTick: quantize(
-            c.startTick +
-              (direction * TICKS * frame().denominator) / frame().numerator,
-          ),
+          action: "move_selection",
+          clipIds: [...selectedIds],
+          deltaTicks: quantize((direction*TICKS*frame().denominator)/frame().numerator),
         });
       } else {
         window.emePlayback?.pause();
@@ -724,6 +755,8 @@
     select,
     quantize,
     tickAt,
+    selectedIds:()=>{syncSelection();return [...selectedIds]},effectiveIds,
+    requestSelection:()=>{const resolvedClipIds=effectiveIds();return{selectedClipIds:[...selectedIds],resolvedClipIds,linkedEditing:linked}},
   };
   window.emeEditor = {
     edit,

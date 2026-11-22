@@ -43,3 +43,4 @@ dist-*/
 
 # Vercel account and project linkage stays local
 .vercel/
+research/

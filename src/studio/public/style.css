@@ -2434,3 +2434,55 @@ button.selected { color:#f2cc87; background:#403522; }
  .transport > span { width:100%; text-align:center; }
  .viewer-info #viewer-resolution { display:none; }
 }
+
+/* Voice requests stay in the existing composer and review flow. */
+.voice-status, .voice-context { font-size: 10px; line-height: 1.5; color: #a3a3a3; }
+.voice-status { margin: 10px 0 3px; }
+.voice-context-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.voice-context { overflow-wrap: anywhere; }
+#dictate[aria-pressed="true"] { color: #ffad96; }
+#voice-status[data-phase="error"] { color: #ffad96; }
+#voice-status[data-phase="ready"] { color: #bdd5b3; }
+.composer-actions { gap: 8px; flex-wrap: wrap; }
+#voice-rebind { text-decoration: underline; }
+
+.curve-fields { border:1px solid var(--line); padding:10px; margin:12px 0; min-width:0; }
+.curve-fields legend { font-size:11px; color:var(--muted); }
+#curve-graph { display:block; width:100%; height:auto; touch-action:none; }
+#curve-h1, #curve-h2 { cursor:grab; }
+.curve-custom { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px; }
+.curve-custom[hidden] { display:none; }
+.curve-custom label { font-size:10px; color:var(--muted); }
+.curve-custom input { width:100%; min-width:0; padding:4px; }
+
+/* Track management */
+.tracks-dialog { width:min(720px,90vw); max-height:85vh; overflow:auto; }
+.track-manager-row { border:1px solid var(--border,#333); border-radius:8px; padding:12px; margin:10px 0; display:grid; grid-template-columns:140px 1fr; gap:8px 14px; }
+.track-manager-row.selected { border-color:var(--accent,#87b7ff); }
+.track-manager-kind { align-self:center; color:var(--muted,#aaa); font-size:12px; }
+.track-manager-row label,.track-manager-add label { display:grid; gap:4px; font-size:11px; }
+.track-manager-actions { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:6px; }
+.track-manager-actions button { font-size:11px; padding:5px 10px; }
+.track-manager-add { display:flex; align-items:end; gap:10px; margin-top:18px; }
+.track-manager-add label:first-child { flex:1; }
+
+#viewer-transform-handles { position:absolute; inset:0; width:100%; height:100%; overflow:visible; z-index:20; pointer-events:none; }
+#viewer-transform-handles[hidden] { display:none; }
+#viewer-transform-handles [data-viewer-action] { pointer-events:all; touch-action:none; }
+#viewer-transform-handles .viewer-move { cursor:move; }
+#viewer-transform-handles .viewer-scale { cursor:nwse-resize; }
+#viewer-transform-handles .viewer-rotate { cursor:grab; }
+
+#viewer-mask-handles {position:absolute;inset:0;width:100%;height:100%;overflow:visible;z-index:21;pointer-events:none;}
+#viewer-mask-handles[hidden],#viewer-mask-note[hidden] {display:none;}
+#viewer-mask-handles [data-mask-action] {pointer-events:all;touch-action:none;}
+#viewer-mask-handles [data-mask-action="move"] {cursor:move;}
+#viewer-mask-handles [data-mask-action="resize"] {cursor:nwse-resize;}
+#viewer-mask-note {position:absolute;top:8px;left:8px;right:8px;z-index:22;pointer-events:none;font-size:11px;line-height:1.4;color:#c5efff;background:#101820d9;padding:5px 7px;border-radius:4px;}
+
+/* Freeform mask point controls stay separate from the inspector and playback. */
+#viewer-mask-path-tools {position:absolute;bottom:10px;left:8px;right:8px;z-index:23;display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:5px;background:#101820e8;border-radius:4px;font-size:11px;}
+#viewer-mask-path-tools[hidden] {display:none;}
+#viewer-mask-path-tools button {width:auto;min-width:0;height:auto;min-height:26px;padding:4px 6px;font-size:11px;}
+#viewer-mask-path-tools span {margin-right:4px;color:#c5efff;}
+#viewer-mask-handles [data-mask-action="anchor"],#viewer-mask-handles [data-mask-action="in"],#viewer-mask-handles [data-mask-action="out"] {cursor:crosshair;}

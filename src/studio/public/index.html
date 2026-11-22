@@ -141,12 +141,12 @@
             id="upload-button"
             class="icon-button"
             aria-label="Import media"
-            title="Import video or audio"
+            title="Import video, audio or still images"
           >
             <svg class="icon"><use href="#i-plus" /></svg>
           </button>
         </div>
-        <input id="file-input" type="file" accept="video/*,audio/*" hidden />
+        <input id="file-input" type="file" accept="video/*,audio/*,image/png,image/jpeg,image/webp" hidden />
         <div class="bin-tools">
           <label class="search-field"
             ><svg class="icon"><use href="#i-search" /></svg
@@ -169,7 +169,7 @@
         <div id="media-empty" class="media-empty">
           <svg class="icon"><use href="#i-film" /></svg
           ><strong>Your footage starts here</strong
-          ><span>Import video or audio.<br />Files stay on this device.</span>
+          ><span>Import video, audio or images.<br />Files stay on this device.</span>
         </div>
         <div class="library-bottom">
           <button id="demo" class="quiet">
@@ -184,7 +184,7 @@
             ><button id="view-media" disabled>Source</button
             ><button id="view-export">Export</button>
           </div>
-          <span id="viewer-name" class="small muted">Sequence 01</span
+          <button id="viewer-handles" class="quiet" aria-pressed="false" title="Transform selected layer">Transform</button><button id="viewer-mask" class="quiet" aria-pressed="false" title="Edit selected layer mask">Mask</button><span id="viewer-name" class="small muted">Sequence 01</span
           ><button
             id="fullscreen"
             class="icon-button"
@@ -199,6 +199,7 @@
             <div id="video-viewport">
               <video id="player" playsinline preload="metadata"></video>
             </div>
+            <img id="source-image" alt="Source image" hidden style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain">
             <div id="text-overlays"></div>
             <div id="empty-canvas">
               <div class="empty-symbol">
@@ -333,6 +334,7 @@
             ><textarea
               id="prompt"
               rows="3"
+              maxlength="4000"
               placeholder="Describe your edit…"
             ></textarea>
             <div class="composer-actions">
@@ -340,10 +342,12 @@
                 id="dictate"
                 type="button"
                 class="dictation"
-                title="Use your desktop Wispr Flow shortcut"
+                title="Dictate an editing request"
               >
-                ◉ Dictate</button
-              ><button
+                ◉ Dictate</button>
+              <button id="voice-cancel" type="button" class="dictation" hidden>Cancel</button>
+              <button id="voice-demo" type="button" class="dictation">Try demo</button>
+              <button
                 id="send"
                 type="submit"
                 class="send-button"
@@ -351,6 +355,11 @@
               >
                 ↑
               </button>
+            </div>
+            <p id="voice-status" class="voice-status" role="status" aria-live="polite">Checking voice service…</p>
+            <div class="voice-context-row">
+              <span id="voice-context" class="voice-context"></span>
+              <button id="voice-rebind" type="button" class="dictation" hidden>Use current context</button>
             </div>
           </form>
           <div class="assistant-footnote">
@@ -447,7 +456,7 @@
               title="Keep source audio linked"
             >
               <svg class="icon"><use href="#i-link" /></svg></button
-            ><button id="add-title" class="quiet"><b>T</b> Add text</button>
+            ><button id="manage-tracks" class="quiet" title="Manage tracks and layer order">Tracks</button><button id="add-title" class="quiet"><b>T</b> Add text</button>
             <button id="design-open" class="quiet" title="Design an edit">
               <b>✳</b> Design
             </button>
@@ -542,6 +551,13 @@
         and support Undo. IDE proposals stay in Review.
       </p>
     </dialog>
+    <dialog id="tracks-dialog" class="tracks-dialog">
+      <button class="dialog-close" data-close aria-label="Close track manager">×</button>
+      <h2>Tracks &amp; layer order</h2>
+      <p class="muted">Higher visual tracks appear in front. Locked tracks and protected content cannot be changed. Only empty tracks can be removed.</p>
+      <div id="tracks-list"></div>
+      <div class="track-manager-add"><label>New track name<input id="track-new-name" maxlength="100" value="New layer"></label><label>Type<select id="track-new-kind"><option value="visual">Visual</option><option value="audio">Audio</option></select></label><button id="track-add">Add track</button></div>
+    </dialog>
     <dialog id="sequence-dialog">
       <button class="dialog-close" data-close aria-label="Close">×</button
       ><span class="tiny-label">SEQUENCE SETTINGS</span>
@@ -580,9 +596,14 @@
       <div class="integration-note">
         <strong>Wispr Flow</strong>
         <p>
-          Dictate into the request field using Flow’s desktop shortcut. No
-          embedded voice service is claimed.
+          Record a request, review the transcript, then send it to your IDE.
+          Live transcription requires a configured Wispr API key. Try demo uses
+          example text, without recording. Flow’s desktop shortcut also works.
         </p>
+        <strong>viaSocket workflows</strong>
+        <p id="viasocket-status">Checking workflow connection…</p>
+        <button id="viasocket-test" type="button" class="quiet" disabled>Send test event to viaSocket</button>
+        <p class="small muted">Shares event IDs and revision status for requests, applied edits and exports. Your workflow controls the next action.</p>
         <strong>Dodo Payments</strong>
         <p id="billing-status">Checking checkout configuration…</p>
         <a
@@ -992,9 +1013,27 @@ MOVE</textarea
         >
       </details>
     </dialog>
+    <script src="/animation-curves.js"></script>
+    <script src="/layer-mask.js"></script>
+    <script src="/layer-groups.js"></script>
+    <script src="/transitions.js"></script>
+    <script src="/audio-envelope.js"></script>
+    <script src="/clip-selection.js"></script>
     <script src="/app.js"></script>
+    <script src="/curve-controls.js"></script>
+    <script src="/compositor.js"></script>
+    <script src="/voice.js"></script>
     <script src="/timeline.js"></script>
+    <script src="/track-controls.js"></script>
+    <script src="/layer-group-controls.js"></script>
+    <script src="/transition-controls.js"></script>
+    <script src="/audio-controls.js"></script>
+    <script src="/color-controls.js"></script>
+    <script src="/effect-controls.js"></script>
     <script src="/inspector.js"></script>
+    <script src="/viewer-controls.js"></script>
+    <script src="/mask-geometry.js"></script>
+    <script src="/mask-controls.js"></script>
     <script src="/playback.js"></script>
     <script src="/scene.js"></script>
     <script src="/design.js"></script>

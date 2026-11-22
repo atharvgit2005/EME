@@ -14,8 +14,8 @@ function command(cmd,args,opts={}) { const r=spawnSync(cmd,args,{maxBuffer:8*102
 function op(p,type,params) { const r=E.execute(p,{type,params});assert.equal(r.success,true,r.error);return r.project; }
 function createMedia(root) {
   const a=path.join(root,'changing.mp4'), b=path.join(root,'blue.mp4'), audio=path.join(root,'tone.wav');
-  command('ffmpeg',['-v','error','-n','-f','lavfi','-i','color=red:s=160x120:r=30:d=1','-f','lavfi','-i','color=green:s=160x120:r=30:d=1','-filter_complex','[0:v][1:v]concat=n=2:v=1:a=0[v]','-map','[v]','-c:v','libx264',a]);
-  command('ffmpeg',['-v','error','-n','-f','lavfi','-i','color=blue:s=160x120:r=30:d=1','-c:v','libx264',b]);
+  command('ffmpeg',['-v','error','-n','-f','lavfi','-i','color=red:s=160x120:r=30:d=1','-f','lavfi','-i','color=green:s=160x120:r=30:d=1','-filter_complex','[0:v][1:v]concat=n=2:v=1:a=0,format=rgb24,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709[v]','-map','[v]','-c:v','libx264',a]);
+  command('ffmpeg',['-v','error','-n','-f','lavfi','-i','color=blue:s=160x120:r=30:d=1','-vf','format=rgb24,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709','-c:v','libx264',b]);
   command('ffmpeg',['-v','error','-n','-f','lavfi','-i','sine=frequency=440:duration=2:sample_rate=48000',audio]);
   return {a,b,audio};
 }

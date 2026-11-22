@@ -4,6 +4,7 @@
   let renderedKey = "",
     current = null,
     blocked = false;
+  let animationProperty = "transform.x";
   const value = (ticks) => Number((ticks / 120000).toFixed(6));
   const time = (ticks) =>
     typeof window.emeEditor?.timecode === "function"
@@ -102,6 +103,8 @@
     return result;
   }
   function controls() {
+    window.emeViewerControls?.render();
+    if (!current) return;
     const busy = !!(state?.busy || working);
     const waiting = !!state?.proposal;
     for (const input of byId("inspector-content").querySelectorAll(
@@ -113,6 +116,7 @@
       remove.disabled =
         !!state?.project.tracks.find((t) => t.id === current?.trackId)
           ?.locked ||
+        !!current?.metadata?.protected || current?.metadata?.editable === false ||
         busy ||
         waiting;
     const split = byId("inspect-split");
@@ -123,8 +127,17 @@
     const save = byId("inspect-save");
     if (save)
       save.disabled = save.disabled || !Object.keys(properties()).length;
+    const clearKeys = byId("key-clear");
+    if (clearKeys) clearKeys.disabled ||= !(state.project.animations || []).some(a => a.clipId === current?.id && a.property === byId("key-property").value);
+    if (byId("mask-remove")) byId("mask-remove").disabled ||= !current.properties?.layer_mask;
+    window.emeGroupControls?.controls(current,state.project);
+    window.emeTransitionControls?.controls(current,state.project);
+    window.emeAudioControls?.controls?.(current,state.project);
+    window.emeColorControls?.controls?.(current,state.project);
+    window.emeEffectControls?.controls?.(current,state.project);
   }
   function render() {
+    window.emeViewerControls?.render();
     const project = state?.project;
     const clip = project?.clips.find((c) => c.id === selection);
     const content = byId("inspector-content"),
@@ -156,7 +169,7 @@
     );
     const curved = !!clip.properties?.curved_typography;
     const locked = !!track?.locked;
-    blocked = guarded || curved || locked;
+    blocked = guarded || curved || locked || !!clip.metadata?.protected || clip.metadata?.editable === false;
     const label =
       clip.typography?.text ||
       asset?.metadata?.design?.title ||
@@ -187,7 +200,8 @@
       <div class="field-row"><span class="field-label">Keep left edge</span>${button("inspect-trim-end", "Trim end")}</div>
       ${numberField("inspect-duration", "Duration", value(clip.durationTicks), { min: 0, max: duration, unit: "s" })}
       <div class="field-row"><span class="field-label">Set from clip start</span>${button("inspect-duration-apply", "Set length")}</div>
-      ${clip.source?.assetId ? metadata("Source in", time(clip.source.trimInTick || 0)) + metadata("Source out", time(clip.source.trimOutTick ?? (clip.source.trimInTick || 0) + clip.durationTicks)) : ""}
+      ${clip.source?.assetId && asset?.type !== "image" ? metadata("Source in", time(clip.source.trimInTick || 0)) + metadata("Source out", time(clip.source.trimOutTick ?? (clip.source.trimInTick || 0) + clip.durationTicks)) : ""}
+      ${asset?.type === "image" ? metadata("Source", "Still image · no temporal source range") : ""}
       <p class="small muted">Timing edits align to sequence frames. Linked source audio follows when linked editing is enabled.</p></section>
       <form id="inspector-properties">`;
     if (clip.type === "text") {
@@ -210,6 +224,16 @@
       html += `<section class="inspector-section"><h4>Audio</h4>${numberField("inspect-volume", "Volume", (clip.audio?.volume ?? 1) * 100, { min: 0, max: 200, unit: "%" })}<p class="small muted">100% is the source level. Export checks the final mix and output peaks.</p></section>`;
     html +=
       '<div class="inspector-actions"><button id="inspect-save" type="submit" class="primary" data-edit-control>Apply changes</button></div></form>';
+    if (clip.type !== "audio")
+      html += `<section class="inspector-section"><h4>Keyframes</h4>
+        <div class="field-row"><label for="key-property">Property</label><select id="key-property" data-edit-control><option value="transform.x">Position X · px</option><option value="transform.y">Position Y · px</option><option value="transform.opacity">Opacity · 0–1</option><option value="transform.scale">Uniform scale · multiplier</option><option value="transform.scaleX">Scale X · multiplier</option><option value="transform.scaleY">Scale Y · multiplier</option><option value="transform.rotation">Rotation · degrees</option>${clip.properties?.layer_mask ? [["cx","Center X · 0–1"],["cy","Center Y · 0–1"],["width","Width · 0–2"],["height","Height · 0–2"],["feather","Feather · 0–0.5"]].map(([k,label])=>`<option value="properties.layer_mask.${k}">Mask ${label}</option>`).join("") : ""}</select></div>
+        ${numberField("key-time", "Time in clip", Math.max(0, Math.min(value(clip.durationTicks), cursor - value(clip.startTick))), { min: 0, max: value(clip.durationTicks), unit: "s" })}
+        ${numberField("key-value", "Value", t.x ?? 0, { min: -bounds, max: bounds })}
+        ${window.emeCurveControls?.markup() || ""}
+        <div class="field-row">${button("key-playhead", "Use playhead")}${button("key-save", "Set keyframe")}</div>
+        <div id="key-list" class="keyframe-list"></div>
+        ${button("key-clear", "Remove animation")}
+        <p class="small muted">Times are relative to this clip. Values hold before the first and after the last keyframe. Removing animation restores the static transform. Uniform scale multiplies both axis scales; 1 means 100%. Rotation is clockwise in degrees.</p></section>`;
     if (clip.source?.assetId) {
       const counterpart = project.clips.find(
         (c) =>
@@ -226,10 +250,28 @@
       );
       html += `<section class="inspector-section"><h4>Source</h4>${metadata("Media", media?.name || asset?.id || "Unavailable")}${metadata("Clip ID", clip.id)}${media?.width ? metadata("Dimensions", `${media.width} × ${media.height}`) : ""}${metadata("Source link", counterpart ? (clip.type === "audio" ? "Video + source audio" : "Source audio available") : "No matching component")}</section>`;
     }
+    if (clip.type !== "audio") {
+      const m=clip.properties?.layer_mask || {shape:"rectangle",cx:.5,cy:.5,width:.65,height:.65,feather:0,invert:false};
+      html += `<section class="inspector-section"><h4>Layer mask</h4><div class="field-row"><label for="mask-shape">Shape</label><select id="mask-shape" data-edit-control><option value="rectangle"${m.shape==='rectangle'?' selected':''}>Rectangle</option><option value="ellipse"${m.shape==='ellipse'?' selected':''}>Ellipse</option><option value="path"${m.shape==='path'?' selected':''}>Freeform path</option></select></div>
+        ${[["cx","Center X"],["cy","Center Y"],["width","Width"],["height","Height"],["feather","Feather"]].map(([k,label])=>numberField('mask-'+k,label,m[k]*100,{min:k==='width'||k==='height'?1:0,max:k==='width'||k==='height'?200:k==='feather'?50:100,step:.1,unit:'%'})).join('')}
+        <label class="field-row"><span>Invert mask</span><input id="mask-invert" type="checkbox"${m.invert?' checked':''} data-edit-control></label>
+        <div class="field-row">${button("mask-apply","Apply mask")}${button("mask-remove","Remove mask")}</div><p class="small muted">Local canvas coordinates, before motion and transforms. Transparent areas reveal lower layers. Feather uses the shorter canvas dimension. Animate center, size and feather in Keyframes above. Shape, path points and inversion remain static. Choose Freeform path and Apply to convert the current shape; use viewer mask handles to edit points. Selecting another shape and applying replaces the path. Removing a mask also removes its mask keyframes.</p></section>
+        <section class="inspector-section"><h4>Track stacking</h4><div class="field-row">${button("layer-up","Move track up")}${button("layer-down","Move track down")}</div><p class="small muted">Moves every clip on this track together. Higher tracks appear in front.</p></section>`;
+    }
+    html += window.emeGroupControls?.markup(clip,project) || "";
+    html += window.emeTransitionControls?.markup(clip,project) || "";
+    html += window.emeAudioControls?.markup(clip,project) || "";
+    html += window.emeColorControls?.markup(clip,project) || "";
+    html += window.emeEffectControls?.markup(clip,project) || "";
     html += `<section class="inspector-section"><h4>Clip actions</h4><div class="field-row">${button("inspect-split", "Split at playhead")}${button("inspect-delete", "Delete clip")}</div><p class="small muted">Deleting leaves other clips in place. Edits apply immediately. Use Undo to restore the previous version.</p></section>`;
     if (asset?.metadata?.design)
       html += `<section class="inspector-section"><h4>Design component</h4><button id="inspect-design" class="quiet" type="button">Edit design content and motion</button><p class="small muted">Rebuild this component through EME while preserving the rest of the sequence.</p></section>`;
     content.innerHTML = html;
+    window.emeGroupControls?.mount(clip,project,run);
+    window.emeTransitionControls?.mount(clip,project,run);
+    window.emeAudioControls?.mount(clip,project,run);
+    window.emeColorControls?.mount(clip,project,run);
+    window.emeEffectControls?.mount(clip,project,run);
     if (byId("inspect-design"))
       byId("inspect-design").onclick = () => window.emeDesign?.edit(clip.id);
     timing("inspect-move", "move", "inspect-start");
@@ -253,6 +295,50 @@
     };
     byId("inspector-properties").oninput = controls;
     byId("inspector-properties").onchange = controls;
+    if(byId("mask-apply")) {
+      byId("mask-apply").onclick=()=>{try{const mask={shape:byId('mask-shape').value,invert:byId('mask-invert').checked};for(const k of ['cx','cy','width','height','feather'])mask[k]=numeric('mask-'+k)/100;const old=current.properties?.layer_mask;if(mask.shape==='path')mask.points=old?.shape==='path'?structuredClone(old.points):window.emeMaskGeometry.defaultPoints(old?.shape);run({action:'mask',mask});}catch(e){toast(e.message);}};
+      byId("mask-remove").onclick=()=>run({action:'remove_mask'});
+      byId("layer-up").onclick=()=>run({action:'reorder_layer',direction:'up'});
+      byId("layer-down").onclick=()=>run({action:'reorder_layer',direction:'down'});
+    }
+    if (byId("key-property")) {
+      const property = byId("key-property"), keyValue = byId("key-value");
+      const curves = window.emeCurveControls?.mount();
+      if(!Array.from(property.options).some(o=>o.value===animationProperty))animationProperty="transform.x";
+      property.value = animationProperty;
+      const fallback=()=>property.value.startsWith("properties.layer_mask.")?clip.properties.layer_mask[property.value.split(".").at(-1)]:t[property.value.split(".")[1]]??(property.value==="transform.opacity"||property.value.startsWith("transform.scale")?1:0);
+      function refreshKeys() {
+        const animation = (project.animations || []).find(a => a.clipId === clip.id && a.property === property.value);
+        const keys = animation?.keyframes || [];
+        const opacity = property.value === "transform.opacity", scale = property.value.startsWith("transform.scale"), rotation = property.value === "transform.rotation";
+        const maskField=property.value.startsWith("properties.layer_mask.")?property.value.split(".").at(-1):null,sizeMask=["width","height"].includes(maskField);
+        keyValue.min = maskField ? sizeMask ? 0.001 :0 : scale ? 0.01 : opacity ? 0 : rotation ? -36000 : -bounds;
+        keyValue.max = maskField ? sizeMask?2:maskField==="feather" ? 0.5 :1 : scale ? 4 : opacity ? 1 : rotation ? 36000 : bounds;
+        keyValue.step = maskField ? .001 : opacity || scale ? 0.01 : "any";
+        keyValue.value = window.emeAnimationValue(clip, property.value, fallback());
+        byId("key-list").innerHTML = keys.length ? keys.map((k, i) => `<div class="field-row"><button type="button" class="quiet" data-key-seek="${i}">${value(k.offsetTick)}s · ${k.value}</button><button type="button" class="quiet" data-edit-control data-key-delete="${i}" aria-label="Delete keyframe at ${value(k.offsetTick)} seconds">×</button></div>`).join("") : '<p class="small muted">No keyframes. Set a value at two different times to create motion.</p>';
+        byId("key-list").querySelectorAll("[data-key-seek]").forEach(b => b.onclick = () => {
+          const k = keys[Number(b.dataset.keySeek)];
+          window.emePlayback?.pause(); seek(value(clip.startTick + k.offsetTick));
+          byId("key-time").value = value(k.offsetTick); keyValue.value = k.value;
+          curves?.set(k.easing,k.easingDomain);
+        });
+        byId("key-list").querySelectorAll("[data-key-delete]").forEach(b => b.onclick = () => run({ action: "delete_keyframe", property: property.value, offsetTick: keys[Number(b.dataset.keyDelete)].offsetTick }));
+        controls();
+        byId("key-clear").disabled ||= !keys.length;
+      }
+      property.onchange = () => { animationProperty = property.value; refreshKeys(); };
+      byId("key-playhead").onclick = () => {
+        byId("key-time").value = Math.max(0, Math.min(value(clip.durationTicks), cursor - value(clip.startTick)));
+        keyValue.value = window.emeAnimationValue(clip, property.value, fallback());
+      };
+      byId("key-save").onclick = () => {
+        try { run({ action: "set_keyframe", property: property.value, offsetTick: Math.round(numeric("key-time") * 120000), value: numeric("key-value"), easing: curves?.get() || "linear", ...(curves?.getDomain() ? {easingDomain:curves.getDomain()} : {}) }); }
+        catch (e) { toast(e.message); }
+      };
+      byId("key-clear").onclick = () => run({ action: "remove_animation", property: property.value });
+      refreshKeys();
+    }
     if (byId("inspect-replan"))
       byId("inspect-replan").onclick = () => {
         const video = state.project.clips.find(
@@ -262,5 +348,5 @@
       };
     controls();
   }
-  window.emeInspector = { render };
+  window.emeInspector = { render, updatePlayhead: controls };
 })();

@@ -1,0 +1,16 @@
+/* Canonical color grade controls. Preview and export use the same baked LUT. */
+(()=>{
+ const byId=id=>document.getElementById(id),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const presets=[['neutral','Neutral'],['warm_clean','Warm clean'],['soft_contrast','Soft contrast'],['cool_shadows','Cool shadows']];
+ function markup(c,p){if(c.type!=='video')return'';const g=c.colorGrade||{},primary=g.primary||{};
+ const field=(id,label,v,min,max,step="any")=>`<div class="field-row"><label for="${id}">${label}</label><input id="${id}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(v)}" data-edit-control></div>`;
+ return `<section id="color-controls" class="inspector-section"><h4>Color grade</h4><p class="small muted">${esc(g.name||'No grade attached')}${g.enabled===false?' · bypassed':''}</p><div class="field-row"><select id="color-preset" data-edit-control>${presets.map(([id,n])=>`<option value="${id}"${g.name===n?' selected':''}>${n}</option>`).join('')}</select><button id="color-preset-save" class="quiet" data-edit-control>Apply preset</button></div>${field('color-exposure','Exposure (EV)',g.exposure??0,-6,6)}${field('color-temperature','Warmth',g.whiteBalance?.temperature??0,-1,1)}${field('color-tint','Tint',g.whiteBalance?.tint??0,-1,1)}<details><summary>RGB lift, gamma and gain</summary>${['lift','gamma','gain'].map(k=>['R','G','B'].map((rgb,i)=>field('color-'+k+'-'+i,k+' '+rgb,primary[k]?.[i]??(k==='lift'?0:1),k==='lift'?-1:k==='gamma'?.1:0,k==='lift'?1:5)).join('')).join('')}</details><div class="field-row"><button id="color-adjust-save" class="quiet" data-edit-control>Apply adjustments</button><button id="color-remove" class="quiet" data-edit-control>Remove grade</button></div><p class="small muted">Original presets. Exposure changes linear light; warmth/tint are normalized RGB gains. A matching source preview is prepared and cached. External LUTs and project-wide grades are not supported.</p></section>`;
+ }
+ function mount(c,p,run){if(c.type!=='video')return;const click=(id,fn)=>{if(byId(id))byId(id).onclick=()=>{try{fn();}catch(e){toast(e.message)}};};const num=id=>{const e=byId(id);if(!e.reportValidity()||e.value==='')throw Error('Enter a valid color value');return Number(e.value);};
+ click('color-preset-save',()=>run({action:'color_preset',presetId:byId('color-preset').value}));
+ click('color-adjust-save',()=>run({action:'color_adjust',adjustments:{enabled:true,exposure:num('color-exposure'),whiteBalance:{temperature:num('color-temperature'),tint:num('color-tint')},primary:Object.fromEntries(['lift','gamma','gain'].map(k=>[k,[0,1,2].map(i=>num('color-'+k+'-'+i))]))}}));
+ click('color-remove',()=>run({action:'color_remove'}));controls(c,p);
+ }
+ function controls(c,p){const disabled=!!(working||state?.busy||state?.proposal||p.tracks.find(t=>t.id===c?.trackId)?.locked||c?.metadata?.protected||c?.metadata?.editable===false||p.clips.some(x=>x.properties?.subject_safe||x.properties?.face_safe?.required));for(const e of document.querySelectorAll('#color-controls [data-edit-control]'))e.disabled=disabled;if(byId('color-remove'))byId('color-remove').disabled=disabled||!c.colorGrade;}
+ window.emeColorControls={markup,mount,controls};
+})();

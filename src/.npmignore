@@ -1,0 +1,18 @@
+# Runtime adapters, schemas and policy ship; offline datasets/evaluation do not.
+/decision-fabric/data/
+/decision-fabric/reports/
+/decision-fabric/validation/
+/decision-fabric/tools/
+/decision-fabric/artifacts/*
+!/decision-fabric/artifacts/m6-candidate2-manifest.json
+# The evaluator is a runtime dependency of solver/visual-qa-gates.
+/benchmarks/*
+!/benchmarks/visual-benchmark-evaluator.js
+**/__pycache__/
+**/.pytest_cache/
+**/.cache/
+**/*.pyc
+**/*.pyo
+**/*.jsonl
+**/*.log
+**/.DS_Store

@@ -33,7 +33,7 @@ class AudioMixerEngine {
   }
 
   /** Canonical audio has explicit source, trim, timeline placement and tick envelopes. */
-  static renderCanonicalTracks({ clips, assets, durationTicks, outputPath }) {
+  static renderCanonicalTracks({ clips, assets, durationTicks, outputPath, preserveLevel = false }) {
     const { MediaTime } = require('../engine/time.js');
     const total = MediaTime.ticksToAudioSamples(durationTicks, SAMPLE_RATE);
     const left = new Float32Array(total), right = new Float32Array(total);
@@ -46,9 +46,9 @@ class AudioMixerEngine {
       const length = MediaTime.ticksToAudioSamples(clip.durationTicks,SAMPLE_RATE), start = MediaTime.ticksToAudioSamples(clip.startTick,SAMPLE_RATE);
       if (pcm.left.length < length-1) throw new Error('ERR_AUDIO_SOURCE_TOO_SHORT');
       const envelope = clip.audio?.volumeEnvelope || [];
-      let previous=-1;
-      for (const point of envelope) { if (!Number.isSafeInteger(point.offsetTick) || point.offsetTick<=previous || !Number.isFinite(point.volume) || point.volume<0 || point.volume>2) throw new Error('ERR_INVALID_AUDIO_ENVELOPE'); previous=point.offsetTick; }
-      const curve = SpeechDuckingCompiler.generateSampleGainCurve(envelope,length,SAMPLE_RATE);
+      const AudioEnvelope=require('../engine/audio-envelope');
+      AudioEnvelope.validate(envelope,clip.durationTicks);
+      const curve = AudioEnvelope.sampleCurve(envelope,length,SAMPLE_RATE);
       const gain = clip.audio?.volume ?? 1;
       if (!Number.isFinite(gain) || gain<0 || gain>2) throw new Error('ERR_INVALID_AUDIO_GAIN');
       for (let i=0;i<Math.min(length,pcm.left.length);i++) { if (start+i>=total) throw new Error('ERR_AUDIO_TIMELINE_OVERFLOW'); left[start+i]+=pcm.left[i]*curve[i]*gain;right[start+i]+=pcm.right[i]*curve[i]*gain; }
@@ -58,6 +58,10 @@ class AudioMixerEngine {
     const attenuation=peak>.8?.8/peak:1;
     for(let i=0;i<total;i++){left[i]*=attenuation;right[i]*=attenuation;}
     const rawPath=outputPath+'.raw.wav';this.encodeWav(left,right,rawPath);
+    if (preserveLevel) {
+      fs.copyFileSync(rawPath, outputPath, fs.constants.COPYFILE_EXCL);
+      return { outputPath, audit: this.auditAudioMix({ masterAudioPath: outputPath }), master_gain_db: 0, pre_encode_attenuation: attenuation, mode: 'preserve_level', loudness_target_applied: false };
+    }
     const raw=this.auditAudioMix({masterAudioPath:rawPath}),delta=-14-raw.integratedLoudnessLufs;
     if (raw.truePeakDb+delta> -1.5) throw new Error('ERR_AUDIO_MASTER_HEADROOM: Explicit dynamics processing required to meet delivery profile');
     const ffmpeg=EnvironmentResolver.resolveFfmpeg() || 'ffmpeg';

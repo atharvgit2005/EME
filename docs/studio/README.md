@@ -16,14 +16,16 @@ npm start
 Open http://127.0.0.1:4720. Use `npm start -- --port 4800` for a different port.
 The generated sample uses Pillow and system Arial or DejaVu Sans fonts. It includes
 synthetic artwork and a generated tone; it is not footage from an external creator.
-Import your own video or audio with the file picker (250 MB and ten-minute input
+Import your own video, audio, or PNG/JPEG/WebP stills with the file picker (250 MB and ten-minute input
 limits). Compositions currently use a 960×540 landscape canvas and up to two minutes
 of output. The first imported video sets the output duration within that limit;
 longer footage is explicitly trimmed, and incompatible aspect ratios are center-cropped.
 
 Imports apply immediately with undo. Use Add text at the playhead or send an editing request.
-Timeline preview approximates composition and plays source audio. Export for the
-rendered typography, effects, and final audio mix. Verified exports currently require
+Timeline preview composites supported layers, curves and masks using the shared
+editing contract, native glyphs and managed SDR footage/grade proxies. Timeline
+audio is pre-master; export measures the final mix. See the
+[edit workspace](EDITOR_WORKSPACE.md) for exact controls and known parity limits. Verified exports currently require
 an audible source-audio or soundtrack clip. Silent-video export is not implemented.
 
 ## Connect the local IDE agent
@@ -63,7 +65,8 @@ submit preference votes or approve edits.
 
 A plan contains `requestId`, `baseRevision`, `summary`, and `operations`, each with
 `type` and `params`. The inbox supplies live IDs, units, examples, and supported
-operations. Read the inbox before planning. The server simulates and validates the
+operations plus a current `editingReference` with tested parameter signatures,
+renderer limits and executable original color presets. Read the inbox before planning. The server simulates and validates the
 operations, binds assets, seals a pending execution, and displays the proposal.
 
 ## Review, history, and delivery
@@ -85,8 +88,12 @@ excluded from Git. Restarting preserves the workspace and reports interrupted re
 
 ## Partners
 
-- **Wispr Flow:** use its desktop dictation shortcut while the request field has focus.
-  The app does not embed a Wispr SDK or transcribe the video through Wispr.
+- **Wispr Flow:** embedded recording, reviewed transcripts and a server-side REST
+  adapter, enabled with `WISPR_API_KEY`. Without a key, use the desktop shortcut or
+  the explicitly labeled **Try demo**. Live API verification is pending credentials.
+- **viaSocket:** optional outgoing workflow events for requests, committed edits
+  and exports, enabled with `VIASOCKET_WEBHOOK_URL`. Webhook receipt and event
+  validation passed against the published live workflow on 31 October 2026. See [partner setup and submission scope](PARTNER_INTEGRATIONS.md).
 - **Dodo Payments:** optionally set `DODO_CHECKOUT_URL` to an existing HTTPS hosted
   Dodo checkout. The Connect IDE dialog then exposes the link. This is a hosted-checkout
   handoff, not tested payment processing, subscription management, or entitlement sync.
@@ -138,3 +145,28 @@ The local Savanna connection is configured in ignored `.env.local`; enable it wi
 `node --env-file=.env.local bin/eme-studio.js`. The live integration passed on
 TigerGraph 4.2.5. New deployments use the supplied GSQL schema and environment
 template. See the [recorded verification](TIGERGRAPH_ACCEPTANCE.md).
+
+## Export lifecycle and runtime checks
+
+Run `node bin/eme-studio.js --doctor` before using a new machine. Core video/audio export needs Node >=20.20.1, FFmpeg with colorspace/lut3d filters and ffprobe on PATH. Still-image normalization, native text and generated sample artwork also need `python3` with Pillow, including its ImageCms color-management support. Body and scene analysis use their own optional runtimes.
+
+Exports use a committed project snapshot and only become downloadable after native QA and integrity verification. The export banner reports the actual job phase and elapsed time; it does not estimate a percentage. **Cancel export** stops the owned renderer and its descendants. A stopped or failed export leaves the project and earlier verified exports intact. Unpublished staging is cleaned after stopping, while request/error records and manifested artifacts are retained.
+
+The default deadline is 30 minutes. For a slower machine use `node bin/eme-studio.js --export-timeout-minutes 60` (1–240 minutes). If Studio closes unexpectedly, the export supervisor stops its renderer. On restart, Studio reports the interruption and allows retry; a publication already committed is recovered only after its native manifest and QA evidence verify.
+
+## On-canvas mask editing
+
+Apply a rectangle, ellipse or Freeform path mask in the Inspector, select its layer and turn on **Mask** above the Timeline viewer. Drag the center to move the mask, or a corner to change its width and height around the same center. The outline shows local canvas geometry before the layer's translation, rotation and axis scaling; this also works for positioned text. Feather, inversion and shape remain unchanged. Off-screen corners get accessible edge grips with connectors to their actual positions.
+
+Mask and Transform handles are mutually exclusive and default off after reload. Escape cancels a draft. Undo/redo, selection or revision changes, playback, linking changes and viewport changes discard a live draft instead of committing it to the wrong context. Static ungrouped layers are supported; use the Inspector/Keyframes or replan scene-verified titles where the viewer explains that handles are unavailable.
+
+
+Freeform paths use a closed cubic Bézier contour with 3–32 knots. Select a point
+to expose its incoming/outgoing tangents. Double-click an edge, or use Add point
+after, to subdivide it exactly; deletion changes the neighboring curve. Corner
+collapses handles; Smooth once aligns them without locking subsequent handle
+drags. Numeric center/size/feather edits preserve the points. Shape conversion is
+explicit; the standard four-cubic ellipse conversion approximates the ellipse.
+Path box and feather can animate through Keyframes, while vertices remain static.
+The same bounded rasterizer supplies preview and native export. Insertion that
+would place an anchor outside its mask box is refused without changing the path.

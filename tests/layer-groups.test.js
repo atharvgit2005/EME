@@ -1,0 +1,36 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto'),{spawnSync}=require('node:child_process');
+const {OperationExecutor:E}=require('../src/engine/operations'),Groups=require('../src/engine/layer-groups'),{ProjectManager}=require('../src/engine/project'),{CanonicalNativeAdapter:Native}=require('../src/renderers/canonical-native'),{digest}=require('../src/creative/execution-record');
+const W=96,H=64;const op=(p,type,params)=>{const r=E.execute(p,{type,params});assert(r.success,r.error);return r.project;};
+function project(){let p=op({},'create_project',{id:'groups',width:W,height:H,fps:{numerator:10,denominator:1},durationTicks:120000});for(let i=0;i<3;i++){p=op(p,'add_track',{id:'track'+i,kind:'visual',zIndex:i});p=op(p,'insert_clip',{id:'clip'+i,trackId:'track'+i,type:'text',startTick:0,durationTicks:120000,typography:{text:'EME',fontSize:20,color:'#ffffff'}});}return p;}
+function group(p){return op(p,'group_layers',{groupId:'g',name:'Two layers',clipIds:['clip1','clip2']});}
+test('groups validate contiguous disjoint visual membership and protected edits atomically',()=>{const p=project(),g=group(p);assert.equal(Groups.paintUnits(g).length,2);assert.equal(Groups.paintUnits(g)[1].kind,'group');assert.equal(ProjectManager.validateProject(g).valid,true);
+ for(const params of [{groupId:'bad',name:'bad',clipIds:['clip0','clip2']},{groupId:'bad',name:'bad',clipIds:['clip1','clip1']},{groupId:'bad',name:'bad',clipIds:['clip0','clip1']}]){const r=E.execute(g,{type:'group_layers',params});assert.equal(r.success,false);assert.deepEqual(r.project,g);}
+ const locked=structuredClone(g);locked.tracks[1].locked=true;assert.equal(E.execute(locked,{type:'set_group_transform',params:{groupId:'g',transform:{x:4}}}).success,false);
+ const protectedProject=structuredClone(p);protectedProject.clips[1].metadata={protected:true};assert.equal(E.execute(protectedProject,{type:'group_layers',params:{groupId:'g',name:'No',clipIds:['clip1','clip2']}}).success,false);
+ const malformed=structuredClone(g);malformed.layerGroups[0].parentId='nested';assert.equal(ProjectManager.validateProject(malformed).valid,false);
+ const transformed=op(g,'set_group_transform',{groupId:'g',transform:{opacity:.5,rotation:20}});assert.equal(E.execute(transformed,{type:'ungroup_layers',params:{groupId:'g'}}).errorCode,'GROUP_TRANSFORM_REQUIRES_RESET');
+ const reset=op(transformed,'set_group_transform',{groupId:'g',transform:{opacity:1,rotation:0}});assert.deepEqual(op(reset,'ungroup_layers',{groupId:'g'}).clips,p.clips);
+ assert.equal(E.execute(g,{type:'delete_clip',params:{clipId:'clip1'}}).errorCode,'GROUP_MEMBER_DELETE_REQUIRES_UNGROUP');
+ const split=op(g,'split_clip',{clipId:'clip1',splitTick:60000,newClipId:'right'});assert(split.layerGroups[0].clipIds.includes('right'));assert.equal(Groups.paintUnits(split)[1].clips.length,3);
+ const muted=structuredClone(g);muted.tracks[1].muted=true;assert.deepEqual(Groups.paintUnits(muted)[1].clips.map(c=>c.id),['clip2']);
+});
+function fixture(t){const base=process.env.EME_GROUP_ARTIFACT_DIR||os.tmpdir();fs.mkdirSync(base,{recursive:true});const dir=fs.mkdtempSync(path.join(base,'eme-groups-'));if(!process.env.EME_GROUP_ARTIFACT_DIR)t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));let p=project();const assets=[];
+ for(let k=0;k<3;k++){const data=Buffer.alloc(W*H*4);for(let y=0;y<H;y++)for(let x=0;x<W;x++){const at=(y*W+x)*4;data[at+(k===0?2:k===1?0:1)]=255;data[at+3]=k===2?(x>=32&&x<64&&y>=16&&y<48?255:0):255;}const src=path.join(dir,'layer'+k+'.pam');fs.writeFileSync(src,Buffer.concat([Buffer.from(`P7\nWIDTH ${W}\nHEIGHT ${H}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n`),data]));const a={id:'asset'+k,type:'image',src,sha256:crypto.createHash('sha256').update(fs.readFileSync(src)).digest('hex')};assets.push(a);p.assets.push(a);p.clips[k].type='graphic';delete p.clips[k].typography;p.clips[k].source={assetId:a.id};}
+ function render(project,name){const stagingDir=path.join(dir,name);fs.mkdirSync(stagingDir);const outputPath=path.join(stagingDir,'final.mp4');Native.render({snapshot:{project,assets:assets.map(a=>({asset_id:a.id,source_path:a.src,real_path:fs.realpathSync(a.src),sha256:a.sha256})),provenance:{snapshot_sha256:digest(project)}},stagingDir,outputPath});const r=spawnSync('ffmpeg',['-v','error','-i',outputPath,'-f','rawvideo','-pix_fmt','rgb24','-'],{maxBuffer:2e6});assert.equal(r.status,0,String(r.stderr));assert.equal(r.stdout.length,W*H*3*10);return{raw:r.stdout,outputPath};}return{p,dir,render};}
+const pixel=(raw,x,y,frame=3)=>[...raw.subarray((frame*W*H+y*W+x)*3,(frame*W*H+y*W+x)*3+3)];
+function close(actual,expected,tolerance=5){actual.forEach((v,i)=>assert(Math.abs(v-expected[i])<=tolerance,`${actual} vs ${expected}`));}
+test('actual group opacity applies once to isolated combined layers, while identity grouping and ungrouping preserve rendered pixels',t=>{const f=fixture(t),g=group(f.p),plain=f.render(f.p,'plain'),identity=f.render(g,'grouped');let total=0;for(let i=0;i<plain.raw.length;i++)total+=Math.abs(plain.raw[i]-identity.raw[i]);assert(total/plain.raw.length<.5);
+ const faded=f.render(op(g,'set_group_transform',{groupId:'g',transform:{opacity:.5}}),'faded');for(let frame=0;frame<10;frame++){close(pixel(faded.raw,10,10,frame),[128,0,127]);close(pixel(faded.raw,48,32,frame),[0,128,127]);}
+ const ungrouped=f.render(op(g,'ungroup_layers',{groupId:'g'}),'ungrouped');assert.deepEqual(ungrouped.raw,plain.raw);
+});
+test('actual group scale, rotation and translation move the combined surface around its shared center',t=>{const f=fixture(t),g=op(group(f.p),'set_group_transform',{groupId:'g',transform:{scaleX:.5,scaleY:.5,rotation:90,x:10,y:-4}}),render=f.render(g,'transformed');
+ for(let frame=0;frame<10;frame++){close(pixel(render.raw,58,28,frame),[0,255,0]);close(pixel(render.raw,58,10,frame),[255,0,0]);close(pixel(render.raw,10,10,frame),[0,0,255]);close(pixel(render.raw,80,28,frame),[0,0,255]);}
+});
+
+test('model tool plans can group and transform but cannot silently interleave or use unsupported group rendering',()=>{
+ const {executeToolPlan,toolContext}=require('../src/creative/tool-plan'),{HyperFramesCapabilities:HF}=require('../src/renderers/hyperframes/capabilities');
+ const p=project(),plan={schema_version:'eme.tool-plan.v1',project_id:p.id,base_revision:p.revision,decision:'edit',reason:null,operations:[{type:'group_layers',params:{groupId:'g',name:'Titles',clipIds:['clip1','clip2']}},{type:'set_group_transform',params:{groupId:'g',transform:{opacity:.5}}}]};
+ const result=executeToolPlan(p,plan);assert.equal(result.success,true,result.error);assert.equal(result.project.layerGroups[0].transform.opacity,.5);assert.equal(toolContext(result.project).group_context.groups.length,1);assert.equal(HF.validate(result.project).supported,false);
+ const reorder=E.execute(result.project,{type:'reorder_tracks',params:{trackOrders:[{trackId:'track0',zIndex:1},{trackId:'track1',zIndex:0},{trackId:'track2',zIndex:2}]}});assert.equal(reorder.success,false);assert.deepEqual(reorder.project,result.project);
+ const bad=structuredClone(plan);bad.operations[1].params.transform={foo:1};assert.equal(executeToolPlan(p,bad).success,false);
+});

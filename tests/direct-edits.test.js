@@ -141,7 +141,9 @@ test("Fractional-tail imports split and delete both components, including their 
     p,
     request(p, "split", { atTick: 600000 }),
   );
-  assert.equal(splitPlan.operations.length, 2);
+  assert.equal(splitPlan.operations.length, 1);
+  assert.equal(splitPlan.operations[0].type, "split_clips");
+  assert.equal(Object.keys(splitPlan.operations[0].params.idMap).length, 2);
   const split = apply(p, splitPlan.operations);
   assert.equal(split.clips.filter((c) => c.startTick === 0).length, 2);
   const right = split.clips.find(
@@ -154,7 +156,7 @@ test("Fractional-tail imports split and delete both components, including their 
   assert.equal(
     directEditOperations(split, request(split, "delete", { clipId: right.id }))
       .operations.length,
-    2,
+    1,
   );
   const trimmed = apply(
     split,
@@ -224,8 +226,9 @@ test("Direct edits compile revision-bound proposals without mutating the project
     request(p, "move", { startTick: 961111 }),
   );
   assert.equal(digest(p), before);
-  assert.equal(plan.operations.length, 2);
-  assert.equal(plan.operations[0].params.targetTick, 960000);
+  assert.equal(plan.operations.length, 1);
+  assert.equal(plan.operations[0].type, "move_clips");
+  assert.equal(p.clips.find(c=>c.id==='video').startTick+plan.operations[0].params.deltaTicks, 960000);
   assert.match(plan.summary, /linked source audio/);
   assert.throws(
     () => directEditOperations(p, { action: "delete", clipId: "video" }),
@@ -538,7 +541,7 @@ test("Guarded titles remain immutable and block footage edits that would stale t
       deleted,
       request(deleted, "move", { startTick: 960000 }),
     ).operations.length,
-    2,
+    1,
   );
 });
 test("Project length and rational frame snapping honor content and integer timing", () => {
@@ -575,7 +578,7 @@ test("Project length and rational frame snapping honor content and integer timin
     p,
     request(p, "move", { startTick: 961000 }),
   );
-  assert.equal(plan.operations[0].params.targetTick, 960960);
+  assert.equal(p.clips.find(c=>c.id==='video').startTick+plan.operations[0].params.deltaTicks, 960960);
   assert.throws(
     () => directEditOperations(p, request(p, "move", { startTick: 1.5 })),
     /integer/,

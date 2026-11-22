@@ -10,7 +10,29 @@
  * - Fail-closed honesty: explicit validated fallback when tracking is missing or unreliable.
  */
 
+const { proposeStaticCrop } = require('./edit-grounding.js');
+
 class ReframingEngine {
+  /**
+   * Plan one static crop from explicit protected regions across a source interval.
+   * Regions must be in source pixels. Subject selection (including excluding
+   * faces on posters) belongs to the evidence provider, not this geometry method.
+   * Unlike calculateSubjectCrop, this method never calls a single-frame crop
+   * temporally validated and never substitutes a center crop for missing evidence.
+   */
+  static calculateIntervalCrop({ sourceDimensions, targetDimensions = { width: 1080, height: 1920 }, sourceInterval, observations, options = {} }) {
+    const { startFrame, endFrameExclusive } = sourceInterval;
+    if (!Number.isSafeInteger(startFrame) || !Number.isSafeInteger(endFrameExclusive) || startFrame < 0 || endFrameExclusive <= startFrame) throw new Error('INVALID_SOURCE_INTERVAL');
+    const seen = new Set();
+    for (const f of observations) {
+      if (!Number.isSafeInteger(f.frame) || f.frame < startFrame || f.frame >= endFrameExclusive || seen.has(f.frame)) throw new Error('INVALID_OBSERVATION_FRAME');
+      seen.add(f.frame);
+    }
+    if (seen.size !== endFrameExclusive - startFrame) return { status: 'needs_dense_observations', crop: null, expectedFrames: endFrameExclusive-startFrame, observedFrames: seen.size };
+    return proposeStaticCrop({ width: sourceDimensions.width, height: sourceDimensions.height,
+      target: [targetDimensions.width, targetDimensions.height], observations,
+      zoom: options.zoom ?? 1, minimumRegions: options.minimumRegions ?? 1, margin: options.margin ?? 0 });
+  }
   /**
    * Calculate 9:16 subject-aware crop for a single frame or static observation.
    *
@@ -113,9 +135,9 @@ class ReframingEngine {
           headCenterX = face.x + (face.width / 2);
         }
 
-        // Anchor is weighted between shoulder span midpoint (65%) and head center (35%)
-        // This ensures both shoulders remain preserved without cutting off one side when head tilts
-        anchorX = (shoulderMidX * 0.65) + (headCenterX * 0.35);
+        // A tilted head must not pull the crop away from the torso. Shoulder
+        // midpoint controls horizontal framing; the face controls headroom.
+        anchorX = shoulderMidX;
 
         // Verify shoulder preservation within crop width
         const requiredSpan = shoulderSpan + (shoulderMargin * 2);
@@ -152,7 +174,16 @@ class ReframingEngine {
       }
     }
 
-    if (!landmarkResolved && face && (face.confidence ?? 1.0) >= 0.4) {
+    if (!landmarkResolved && torso && (torso.confidence ?? 1.0) >= 0.4) {
+      // A person/torso region is a better horizontal anchor than a tilted face,
+      // but it does not establish observed left/right shoulder edges.
+      landmarkResolved = true;
+      anchorX = torso.x + torso.width / 2;
+      anchorY = face && (face.confidence ?? 1) >= .4
+        ? face.y - cropH * headroomRatio + cropH / 2
+        : torso.y + cropH * .2;
+      isConstrained = true;
+    } else if (!landmarkResolved && face && (face.confidence ?? 1.0) >= 0.4) {
       landmarkResolved = true;
       // Face only fallback: center on face with safe upper-body bias
       anchorX = face.x + (face.width / 2);
@@ -204,16 +235,18 @@ class ReframingEngine {
       const minS = Math.min(shoulders.left.x, shoulders.right.x);
       const maxS = Math.max(shoulders.left.x, shoulders.right.x);
 
-      // If crop cuts left shoulder and there is room to slide left, slide left
-      if (cropX > minS - shoulderMargin && cropX > 0) {
-        const adjustLeft = Math.min(cropX, (cropX - (minS - shoulderMargin)));
-        cropX = Math.max(0, Math.round(cropX - adjustLeft));
-      }
-      // If crop cuts right shoulder and there is room to slide right, slide right
-      if (cropX + cropW < maxS + shoulderMargin && cropX < maxX) {
-        const adjustRight = Math.min(maxX - cropX, ((maxS + shoulderMargin) - (cropX + cropW)));
-        cropX = Math.min(maxX, Math.round(cropX + adjustRight));
-      }
+      // Solve both sides together. Sequential left/right corrections used to
+      // undo each other when the required span was wider than the crop.
+      const lo = Math.max(0, Math.ceil(maxS + shoulderMargin - cropW));
+      const hi = Math.min(maxX, Math.floor(minS - shoulderMargin));
+      const centered = Math.round((minS + maxS - cropW) / 2);
+      cropX = lo <= hi ? Math.max(lo, Math.min(hi, centered)) : Math.max(0, Math.min(maxX, centered));
+      if (lo > hi) isConstrained = true;
+      shoulderBalance = ((cropX + cropW / 2) - minS) / (shoulderSpan || 1);
+      // Visibility describes the final crop, not merely a detected landmark.
+      const inside = s => s.x - shoulderMargin >= cropX && s.x + shoulderMargin <= cropX + cropW && s.y >= cropY && s.y < cropY + cropH;
+      leftShoulderVis = inside(shoulders.left);
+      rightShoulderVis = inside(shoulders.right);
     }
 
     const anchorComp = {
@@ -244,6 +277,8 @@ class ReframingEngine {
       diagnostics: {
         shoulderSpan,
         isConstrained,
+        shoulderVisibilityBasis: 'supplied shoulder landmarks plus margin, measured after final crop; not certified outer silhouette',
+        ...(isConstrained ? { alternative: 'Use a wider body-centered foreground with padding or background fill when both shoulders must remain visible.' } : {}),
         clampedX: cropX === 0 || cropX === maxX,
         clampedY: cropY === 0 || cropY === maxY
       }
@@ -368,7 +403,8 @@ class ReframingEngine {
               y: obs.bounds.y,
               width: obs.bounds.width,
               height: obs.bounds.height,
-              confidence: conf
+              confidence: conf,
+              observedShoulders: obs.shoulders || null
             };
           }
         }
@@ -384,18 +420,23 @@ class ReframingEngine {
             ? (faceObs.y + (faceObs.height * 0.95))
             : (personObs.y + (personObs.height * 0.25));
 
-          observation.shoulders = {
+          // Bounding-box percentages are estimates, not measured shoulders.
+          // Keep them as low-confidence hints rather than certifying visibility.
+          observation.shoulderEstimate = {
             left: {
               x: Math.round(personObs.x + (personObs.width * 0.18)),
               y: Math.round(shoulderY),
-              confidence: pConf
+              confidence: Math.min(pConf, 0.3),
+              evidence: 'inferred from person bounding box'
             },
             right: {
               x: Math.round(personObs.x + (personObs.width * 0.82)),
               y: Math.round(shoulderY),
-              confidence: pConf
+              confidence: Math.min(pConf, 0.3),
+              evidence: 'inferred from person bounding box'
             }
           };
+          if (personObs.observedShoulders) observation.shoulders = personObs.observedShoulders;
 
           observation.torso = {
             x: Math.round(personObs.x + (personObs.width * 0.15)),

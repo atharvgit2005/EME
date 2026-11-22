@@ -1,0 +1,14 @@
+/* Update individual supported filters without accumulating duplicate effects. */
+(()=>{
+ const byId=id=>document.getElementById(id),supported=['invert','brightness','contrast','blur'];
+ function markup(c,p){if(!['video','text','graphic'].includes(c.type))return'';const effects=c.effects||[],current=k=>effects.find(e=>e.type===k);
+ return `<section id="effect-controls" class="inspector-section"><h4>RGB effects</h4><p class="small muted">Applied in the listed order: ${effects.length?effects.map(e=>supported.includes(e.type)?e.type:'other effect').join(' → '):'none'}. Updating keeps its position; a new effect is added last.</p>${supported.map(k=>`<div class="field-row"><label>${k==='invert'?'Invert':k==='brightness'?'Brightness':k==='blur'?'Blur (px)':'Contrast'}</label>${k==='invert'?`<input type="checkbox" id="effect-invert"${current(k)?' checked':''} data-edit-control>`:`<input type="number" id="effect-${k}" min="0" max="${k==='blur'?64:4}" step="any" value="${current(k)?.parameters?.[k==='blur'?'radius':'factor']??(k==='blur'?4:1)}" data-edit-control><button id="effect-${k}-save" class="quiet" data-edit-control>Set</button>`}<button id="effect-${k}-remove" class="quiet" data-edit-control>Remove</button></div>`).join('')}<p class="small muted">Brightness and contrast operate on sRGB components. For linear-light exposure use Color grade. Blur uses Gaussian standard deviation in project pixels, with transparent edges and alpha-safe filtering.</p></section>`;
+ }
+ function mount(c,p,run){if(!['video','text','graphic'].includes(c.type))return;
+ const click=(id,fn)=>{if(byId(id))byId(id).onclick=()=>{try{fn();}catch(e){toast(e.message)}};};
+ if(byId('effect-invert'))byId('effect-invert').onchange=()=>run({action:byId('effect-invert').checked?'set_clip_effect':'remove_clip_effect',effectType:'invert',...(byId('effect-invert').checked?{parameters:{}}:{})});
+ for(const k of supported){click('effect-'+k+'-remove',()=>run({action:'remove_clip_effect',effectType:k}));if(k!=='invert')click('effect-'+k+'-save',()=>{const e=byId('effect-'+k);if(!e.reportValidity()||e.value==='')throw Error(k==='blur'?'Enter a blur radius between 0 and 64 project pixels':'Enter a factor between 0 and 4');run({action:'set_clip_effect',effectType:k,parameters:{[k==='blur'?'radius':'factor']:Number(e.value)}});});}controls(c,p);
+ }
+ function controls(c,p){const disabled=!!(working||state?.busy||state?.proposal||p.tracks.find(t=>t.id===c?.trackId)?.locked||c?.metadata?.protected||c?.metadata?.editable===false||p.clips.some(x=>x.properties?.subject_safe||x.properties?.face_safe?.required));for(const e of document.querySelectorAll('#effect-controls [data-edit-control]'))e.disabled=disabled;for(const k of supported)if(byId('effect-'+k+'-remove'))byId('effect-'+k+'-remove').disabled=disabled||!(c.effects||[]).some(e=>e.type===k);}
+ window.emeEffectControls={markup,mount,controls};
+})();

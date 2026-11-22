@@ -1,0 +1,46 @@
+Caption recovery and fitting (development v29)
+
+The v3 relational caption CLI now uses fitted_caption.render. It measures the exact
+font, wrapping, plate padding, animated scale, region and object relation for every
+cue frame BEFORE opening the encoder. An infeasible edit raises measured layout
+errors. It does not emit a video whose caption silently vanishes for lack of room.
+
+caption_layout.preflight returns the bad frame indices, exact plate dimensions,
+minimum room on all four object sides, and a separate missing-track count. Callers
+must send these measurements back to the editing model for a complete replacement
+JSON plan. Never edit the title, font, relation, timing, or keyframes on its behalf.
+Do not shorten required cues to game visibility. Keep raw attempts and report both
+first-pass and post-feedback acceptance. A requires_tool answer is not a successful
+render. Syntax constraints do not establish semantic or visual correctness.
+
+eme-track-caption-object.py runs SAM2 with an explicitly selected reference object,
+then looks for lost views using reference foreground/background appearance, shape,
+ambiguity rejection and three-frame temporal agreement. New candidates initialize
+SAM2 resegmentation. Recovery only fills missing observations: it does not replace
+existing observed masks. No stale/extrapolated box is marked as observed. The
+reference object selection remains manual; this is not autonomous object discovery.
+
+Experimental chunked and lazy SAM2 paths did NOT pass the moving-person check and
+are not enabled as defaults. The CPU CSRT experiment drifted onto a sign in the
+multi-person clip and is likewise not a validated replacement. pose_caption_track
+provides unique-person MediaPipe mask bounds; its four missing frames in the
+walking clip include three inside the requested cue. Do not claim gap-free tracking.
+
+planner_flow.plan_with_tools is the reusable provider-neutral generation workflow.
+It calls the model for every complete plan, measures errors and feasible scalar
+style options, and regenerates from the original request without echoing an invalid
+assistant draft. Returned plans remain exact model outputs. This improved the two
+development repairs but did not establish generalization: only 1/4 later fresh
+requests passed. The v3 rendering CLI is wired to fitting preflight; this does not
+replace unrelated EME editing paths or establish a production rollout.
+
+Validation v29 uses fresh development footage, not the frozen benchmark. It performs
+inference only with the existing Qwen3-4B adapter. If Colab is unavailable, local
+MLX uses an affine 4-bit base and a tensor-equivalent PEFT adapter conversion. This
+is a different quantization/runtime from the earlier NF4 Colab runs and must not be
+used as an apples-to-apples improvement claim. No weights are trained or fused.
+
+Current captions remain simple editorial text plates with model-generated animation.
+The model receives scene descriptions and measurements, not video pixels. Masks,
+tracking and rendering are tools. Advanced curved/perspective typography and full
+cinematic styling are not established by a layout-continuity pass.

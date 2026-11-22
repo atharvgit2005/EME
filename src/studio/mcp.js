@@ -229,7 +229,7 @@ const definitions = [
   {
     name: "eme_studio_get_inbox",
     description:
-      "Read queued editing requests, the actual project, imported media, and editing constraints from local Studio. Read before planning. Never authorizes edits.",
+      "Read queued editing requests including captured selectedClipIds, resolvedClipIds and linkedEditing, the actual project, imported media, and editing constraints from local Studio. Read before planning. Never authorizes edits.",
     inputSchema: {
       type: "object",
       properties: {},

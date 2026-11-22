@@ -353,6 +353,7 @@ function createDesignSet({
           project.canvas.height
         )
           invalid("Entrance would exceed the canvas.");
+        const SDRColor=require("../renderers/sdr-color"), sourceColor=SDRColor.inputFilter(SDRColor.profile(source.src));
         const crop = video.properties?.reframing?.crop_rect;
         const cropFilter = crop
           ? `crop=${crop.width}:${crop.height}:${crop.x}:${crop.y}:exact=1,`
@@ -376,7 +377,7 @@ function createDesignSet({
           "-i",
           glyphPath,
           "-filter_complex",
-          `[0:v]${cropFilter}scale=${project.canvas.width}:${project.canvas.height},setsar=1[bg];[bg][1:v]overlay=0:0`,
+          `[0:v]${sourceColor},${cropFilter}scale=${project.canvas.width}:${project.canvas.height},setsar=1[bg];[bg][1:v]overlay=0:0:format=rgb,format=rgba`,
           "-frames:v",
           "1",
           "-y",
@@ -398,7 +399,7 @@ function createDesignSet({
           "-i",
           source.src,
           "-vf",
-          `${cropFilter}scale=${project.canvas.width}:${project.canvas.height},setsar=1`,
+          `${sourceColor},${cropFilter}scale=${project.canvas.width}:${project.canvas.height},setsar=1,format=rgba`,
           "-frames:v",
           "1",
           "-y",

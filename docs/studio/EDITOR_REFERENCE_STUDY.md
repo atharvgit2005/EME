@@ -101,3 +101,52 @@ arbitrary effects and frame-identical real-time compositing are separate feature
 Document any of these that remain unavailable rather than adding inactive toolbar
 icons or claiming product parity. The public references establish expected user
 behaviour; they do not reveal competitors' internal storage, rendering or undo code.
+
+## Recorded runtime study — 9 November 2026
+
+The later editor work used REA browser actions, screenshots, fresh-session
+persistence checks and saved-project readback against installed HyperFrames
+0.8.221 in an isolated local project. This supplements the earlier documentation
+study; it does not establish behavior for Premiere, Resolve, CapCut or other
+uninspected editors.
+
+Observed behavior:
+
+- Audio fade handles and inspector values changed the fade interval while source
+  start and clip duration remained unchanged.
+- Animate In exposed entry opacity, start, duration and easing. A saved linear
+  0.1–0.5 second fade showed 0%, 50% and 100% opacity at 0.1, 0.3 and 0.5 seconds
+  in fresh sessions.
+- Formal grouping of two visual rectangles rebased child coordinates while
+  preserving their displayed positions/order. Parent opacity persisted.
+- Ungrouping that nonidentity-opacity reference group dropped its parent opacity.
+  EME deliberately rejects ungrouping until its parent transform is reset, so it
+  cannot silently change the displayed composition.
+- Mixed audio/layout grouping was rejected. Clip-to-clip dissolve and source-handle
+  behavior were not established by the inspected reference panel.
+
+EME's source-window, cross-dissolve, track protection, cancellation and color
+contracts are therefore its own tested decisions, not claims of exact competitor
+compatibility. Its preview/export checks use actual rendered footage, including
+alpha masks, isolated groups, curves, audio envelopes and managed SDR color.
+
+The local development evidence is in the parent workspace under
+`research/eme-editor-sprint-v37/rea/`: `findings.json` lists 18 REA evidence records
+with IDs and corresponding screenshots. Those large research artifacts are not
+included in the runtime package.
+
+
+## Freeform mask pass — 10 November 2026
+
+REA inspected the installed HyperFrames 0.8.221 Style mask panel and Tools menu
+in an isolated copied project. For the selected text layer the mask selector
+offered none, inset and circle. Circle persisted to saved CSS and a fresh browser
+session. No freeform-point, tangent, feather or inversion controls were observed
+in that bounded inspection; this does not establish absence in all versions or
+element types. Evidence: `ev_f4ef57e750efea67603d3b53774d81643484cd62d7725ff4133cc9d96128189f`
+and `ev_bebe940213597df5ff5c367f4daaf0c0753748c98a280af89ed91ace91012b1c`,
+retained under `research/eme-freeform-masks-v38/rea/` in the development workspace.
+
+EME’s closed cubic path design is therefore an independent implementation, not
+a reproduction of observed HyperFrames freeform behavior. Its geometry, point
+subdivision and shared preview/export raster are validated separately.

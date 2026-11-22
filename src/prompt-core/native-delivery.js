@@ -88,12 +88,12 @@ class NativeDelivery {
       jm.createJob({jobId,idempotencyKey:jobId,request:{type:'canonical-native-render',execution_id:executionId,project_id:snapshot.project.id,snapshot_sha256:snapshot.provenance.snapshot_sha256},initialMeta:{native_owner:{pid:process.pid,hostname:os.hostname()}}});
       for (const status of ['PLANNING','READY_TO_EXECUTE','EXECUTING','RENDERING']) jm.transition(jobId,status,{reason:status==='EXECUTING'?'Canonical execution already committed; render only':status});
     } finally { if(lock) lock.release(); }
-    let published=false, result;
+    let published=false, result, qa;
     try {
       const { RenderOrchestrator }=require('./render-orchestrator.js');
       result=RenderOrchestrator.renderCommitted({executionId,outputDir:outputRoot,storageDir:this.approvalDir});
       jm.transition(jobId,'VERIFYING',{artifacts:{media_path:result.outputPath,media_sha256:result.sha256}});
-      const qa=QA.auditFinalMedia(snapshot.project,result.outputPath);
+      qa=QA.auditFinalMedia(snapshot.project,result.outputPath);
       const qaPath=path.join(path.dirname(result.outputPath),'qa.json');durableWrite(qaPath,qa);
       if (!qa.passed) fail('ERR_FINAL_QA_FAILED',JSON.stringify(qa.checks.filter(c=>!c.passed)));
       const manifest={delivery_id:jobId,project_id:snapshot.project.id,project_revision:snapshot.project.revision,
@@ -120,7 +120,7 @@ class NativeDelivery {
     } catch(error) {
       const status=published?'NEEDS_RECONCILIATION':'FAILED';
       try { jm.transition(jobId,status,{error:{code:error.code || 'ERR_NATIVE_DELIVERY',message:error.message,publication_committed:published}}); } catch (_) { /* Durable intermediate state remains recoverable. */ }
-      return {success:false,status,jobId,publication_committed:published,error:{code:error.code || 'ERR_NATIVE_DELIVERY',message:error.message},outputPath:result?.outputPath};
+      return {success:false,status,jobId,publication_committed:published,error:{code:error.code || 'ERR_NATIVE_DELIVERY',message:error.message},outputPath:result?.outputPath,...(qa?{qa_metrics:qa}:{})};
     }
   }
 }

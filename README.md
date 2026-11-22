@@ -21,7 +21,10 @@ See [Studio setup, agent workflow, scope, and partner status](docs/studio/README
 
 The [edit workspace](docs/studio/EDITOR_WORKSPACE.md) adds a zoomable timeline,
 playhead and snapping guides, draggable clips and trim edges, linked audio,
-measured waveforms, track controls and a numeric clip inspector. Direct edits apply immediately through validated engine commands with undo history.
+measured waveforms, multi-clip edits, track management and a numeric clip inspector.
+Viewer handles position, proportionally scale and rotate static layers. Animated
+masks with editable Bézier points, isolated layer groups, curve editing, clip fades, bounded cross dissolves,
+audio gain envelopes and SDR color presets share the native editing contract. Direct edits apply immediately through validated engine commands with undo history.
 IDE proposals require explicit review.
 
 The optional [scene understanding prototype](docs/studio/SCENE.md) tracks a selected region with MobileSAM on MPS, preserves timestamped masks and uncertainty, and exposes the same evidence in Studio and the IDE.
@@ -56,10 +59,20 @@ ticks/second, half-open intervals, OperationExecutor mutation ownership, engine 
 mandatory approval, immutable execution snapshots and guarded durable delivery publication.
 See [engineering acceptance](docs/remediation/ACCEPTANCE.md) for evidence and limitations.
 
+## Voice and workflow integrations
+
+Studio includes reviewed Wispr voice requests with captured clip/playhead context
+and optional viaSocket workflow events. API credentials are optional; **Try demo**
+uses clearly labeled example text. Both adapters have automated mock coverage;
+viaSocket webhook receipt and workflow validation are live-verified. Wispr awaits
+API credentials. See [setup and submission scope](docs/studio/PARTNER_INTEGRATIONS.md).
+
 ## Runtime
 
-Use Node **20.20.1 or later**, FFmpeg/ffprobe with H264/AAC support, and Python with
-Pillow for text/curved typography. Verified here: Node 20.20.1, FFmpeg/ffprobe 9.0.2,
+Use Node **20.20.1 or later**, FFmpeg/ffprobe with H264/AAC support, FFmpeg
+`colorspace` and `lut3d` filters, and `python3` with Pillow and LittleCMS2 for
+still images and text/curved typography. Run `node bin/eme-studio.js --doctor`
+to check the installed runtime. Verified here: Node 20.20.1, FFmpeg/ffprobe 9.0.2,
 Python 3.15.0, Pillow 12.3.0. No npm runtime dependencies were added. Fonts and referenced
 media must exist locally; their physical hashes are verified. Catalog rights labels are
 license declarations, not proof of clearance. Media libraries are not bundled in Git. Optional asset directories contain setup notes;
@@ -107,7 +120,11 @@ Source regions must match the canvas aspect within integer-pixel rounding; incom
 aspects require an explicit crop rather than stretching or letterboxing.
 Query `eme_get_renderer_capabilities` for backend-specific contracts. Native effects include
 invert, brightness/contrast factor, blur, radial lens correction and animated arc typography.
-Only linear generic opacity/x/y animation is supported. Required face-safe placement needs
+Generic x/y, axis/uniform scale, rotation and opacity animation supports linear,
+hold, bounded easing and cubic Bézier curves. Rectangle/ellipse and closed freeform Bézier masks animate
+center, size and feather with the same clip-local clock. Single-level contiguous
+visual groups use an isolated RGBA surface, with parent opacity applied once.
+Required face-safe placement needs
 complete per-source annotations and measured raster bounds; unsupported combinations fail.
 
 Source dialogue requires explicit audio clips or sealed `preserveSourceDialogue:true`
@@ -116,8 +133,17 @@ into approved canonical gain keyframes. Mastering never silently substitutes com
 Final output must measure −14 LUFS ±1, true peak ≤−1 dBFS, zero clipped samples, and audio/video
 sync within one output frame. Unavailable or invalid measurements cannot pass.
 
-Color grades, general blend/transition effects, SVG-path typography, noncentral anchors,
-nonlinear generic easing and alternative delivery profiles remain unsupported on this path.
+Video-clip SDR grades use the existing canonical Rec709 grade graph, bridged to
+the managed sRGB working space through the same baked LUT in preview and export.
+Original presets and numeric controls cover exposure, normalized warmth/tint and
+primary adjustments. External LUT files, HDR/wide gamut, project-level grades,
+general blend modes, arbitrary transitions, SVG-path typography and noncentral
+anchors remain unsupported. Cross dissolves require opaque full-frame video and
+a real overlap; the overlap tool currently supports the final adjacent pair.
+Blur uses Gaussian sigma in project pixels before transforms, with premultiplied
+alpha and transparent padded bounds. Masks clip the filtered result. Actual
+preview/export comparisons cover video, text, transparent graphics and animated
+scale/rotation; small codec/rasterization differences remain.
 Create the project with its intended canvas/fps/duration before Creative Plan compilation;
 profile mismatches fail rather than rendering a different requested deliverable.
 
@@ -128,12 +154,14 @@ npm run test:contracts
 npm run test:portable
 npm run test:approval
 npm run test:native
+npm run test:editor-core
 ```
 
 These runners preserve raw TAP/JSON summaries under uniquely allocated OS temporary roots.
 They use synthetic media and test-only automated PTYs, not genuine IDE inference or human
 authentication. The native suite also exercises the actual production stdio entry point.
-`schema/` hashes are checked against the versioned baseline. Never run the broad historical
+`schema/` hashes are checked against the historical baseline plus explicitly
+declared contract evolution; frozen fixture hashes are retained. Never run the broad historical
 `npm run test:legacy` command against valuable scratch/evidence directories without reviewing cleanup
 and external-asset assumptions; historical milestones are not current acceptance evidence.
 

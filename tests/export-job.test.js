@@ -1,0 +1,29 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{ExportJob}=require('../src/studio/export-job');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(fn){for(let i=0;i<100;i++){if(fn())return;await sleep(30);}assert.fail('Condition did not settle');}
+function fixture(t,body){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'eme-export-owner-')),workerPath=path.join(dir,'worker.js');fs.writeFileSync(workerPath,body);t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return{dir,workerPath,requestPath:path.join(dir,'request.json'),resultPath:path.join(dir,'result.json')};}
+const live=pid=>{try{process.kill(pid,0);return true;}catch{return false;}};
+test('cancellation kills the owned renderer and its child, settles once and leaves result unpublished',async t=>{
+ const f=fixture(t,`const fs=require('fs'),{spawn}=require('child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});fs.writeFileSync(process.argv[2],JSON.stringify({pid:process.pid,child:c.pid}));setInterval(()=>{},1000);`);let finishes=0,result;const j=new ExportJob({...f,onFinish:r=>{finishes++;result=r;}});t.after(()=>j.stop());await until(()=>fs.existsSync(f.requestPath));const p=JSON.parse(fs.readFileSync(f.requestPath));assert.ok(live(p.pid)&&live(p.child));assert.equal(j.stop(),true);assert.equal(j.stop(),false);await j.done;await until(()=>!live(p.pid)&&!live(p.child));assert.equal(result.stopReason,'CANCELLED');assert.equal(finishes,1);assert.equal(fs.existsSync(f.resultPath),false);
+});
+test('deadline releases failed worker and reports explicit timeout without retry',async t=>{
+ const f=fixture(t,'setInterval(()=>{},1000)');let result;const j=new ExportJob({...f,timeoutMs:150,onFinish:r=>result=r});await j.done;assert.equal(result.stopReason,'TIMED_OUT');assert.equal(j.finished,true);
+});
+test('successful worker completion is delivered once and does not invent cancellation',async t=>{
+ const f=fixture(t,`require('fs').writeFileSync(process.argv[3],JSON.stringify({success:true}));`);let count=0,r;const j=new ExportJob({...f,onFinish:x=>{count++;r=x;}});await j.done;assert.equal(r.code,0);assert.equal(r.stopReason,null);assert.equal(count,1);assert.equal(j.stop(),false);
+});
+test('worker startup errors are terminal and observable',async t=>{
+ const f=fixture(t,'');fs.unlinkSync(f.workerPath);let result;const j=new ExportJob({...f,onFinish:r=>result=r});await j.done;assert.notEqual(result.code,0);assert.match(result.stderr,/Cannot find module/);
+});
+test('Studio cancellation requires browser authority and exact active export identity; restart preserves interruption evidence',async t=>{
+ const {StudioServer}=require('../src/studio/server'),root=fs.mkdtempSync(path.join(os.tmpdir(),'eme-export-recovery-'));let server=await new StudioServer({port:0,root}).start();t.after(async()=>{await server.close();fs.rmSync(root,{recursive:true,force:true});});
+ let r=await fetch(server.origin+'/api/render/cancel',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+server.agentToken},body:'{}'});assert.equal(r.status,403);
+ r=await fetch(server.origin+'/api/render/cancel',{method:'POST',headers:{Origin:server.origin,'X-EME-Review':server.csrf,'Content-Type':'application/json'},body:JSON.stringify({id:'stale'})});assert.equal(r.status,409);
+ server.state.render={id:'export-interrupted',status:'CANCELLING',revision:2,startedAt:new Date().toISOString(),jobId:'evidence-id'};server.save();await server.close();server=await new StudioServer({port:0,root}).start();assert.equal(server.state.render.status,'INTERRUPTED');assert.equal(server.state.render.id,'export-interrupted');assert.equal(server.state.render.jobId,'evidence-id');assert.equal(server.busy,false);assert.equal(server.state.outputs.length,0);
+});
+test('staging cleanup preserves manifested outputs, diagnostic files and outside symlink targets',t=>{
+ const {cleanupStaging,failureMessage}=require('../src/studio/export-artifacts'),f=fixture(t,''),staged=path.join(f.dir,'canonical-stage'),published=path.join(f.dir,'canonical-published'),outside=path.join(f.dir,'keep');for(const d of [staged,published,outside])fs.mkdirSync(d);fs.writeFileSync(path.join(published,'manifest.json'),'{}');fs.writeFileSync(path.join(outside,'artifact.mp4'),'keep');fs.symlinkSync(outside,path.join(f.dir,'canonical-linked'));fs.writeFileSync(f.resultPath,'diagnostics');assert.deepEqual(cleanupStaging(f.dir),['canonical-stage']);assert.ok(fs.existsSync(path.join(published,'manifest.json')));assert.ok(fs.existsSync(path.join(outside,'artifact.mp4')));assert.ok(fs.existsSync(f.resultPath));assert.match(failureMessage('ENOENT','path details'),/Restore the imported media/);
+});
+test('unpublished QA measurements remain diagnostic evidence after staging cleanup and explain audio failure',t=>{
+ const {cleanupStaging,failureMessage}=require('../src/studio/export-artifacts'),f=fixture(t,''),staged=path.join(f.dir,'canonical-failed');fs.mkdirSync(staged);const qa={passed:false,status:'FAILED',checks:[{id:'final_loudness_peak_clipping',passed:false}],audio:{integratedLufs:-16.2,truePeakDb:-6.1,clippedSamples:0}};fs.writeFileSync(path.join(staged,'qa.json'),JSON.stringify(qa));fs.writeFileSync(path.join(staged,'artifact.mp4'),'unpublished bytes');assert.deepEqual(cleanupStaging(f.dir),['canonical-failed']);const diagnostic=JSON.parse(fs.readFileSync(path.join(f.dir,'diagnostics-canonical-failed.json')));assert.equal(diagnostic.published,false);assert.equal(diagnostic.mediaDiscarded,true);assert.deepEqual(diagnostic.qa,qa);assert(!fs.existsSync(staged));const message=failureMessage('ERR_FINAL_QA_FAILED','failed',qa);assert.match(message,/-16.2 LUFS/);assert.match(message,/−14 ±1/);assert.match(message,/Previous exports are unchanged/);
+});

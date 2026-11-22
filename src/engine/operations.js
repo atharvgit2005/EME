@@ -7,6 +7,9 @@
  */
 
 const { ProjectManager } = require('./project.js');
+const AnimationCurves = require('./animation-curves.js');
+const MutationGuards = require('./mutation-guards.js');
+const AudioEnvelope = require('./audio-envelope.js');
 const { MediaTime, TICKS_PER_SECOND } = require('./time.js');
 const { validateColorGrade } = require('./color-grade.js');
 const { resolveCertifiedLut, isCertifiedLutId, isSentinelId } = require('./lut-registry.js');
@@ -41,14 +44,29 @@ class OperationExecutor {
       }
     }
 
-    // 2. Deep clone state to ensure atomicity
-    const candidate = structuredClone(project || {});
+    const opParams = (operation.params !== undefined && operation.params !== null) ? operation.params : operation;
+
+    // 2. Structural Sharing / Path-Copying Clone (PERF-G3-03)
+    // Avoid full-tree deep cloning: share unmodified references while isolating mutated paths
+    const candidate = this._prepareCandidate(project, operation, opParams);
 
     let affectedIds = [];
     let inverseOp = null;
-    const opParams = (operation.params !== undefined && operation.params !== null) ? operation.params : operation;
+    let diagnostics = null;
     try {
+      MutationGuards.preflight(project, operation, opParams);
       switch (operation.type) {
+        case 'reframe_portrait': {
+          const planned = require('../creative/portrait-edit.js').planPortraitEdit(candidate, opParams);
+          if (planned.decision !== 'edit') return { success: true, revision: project.revision, affectedIds: [], project, diagnostics: planned.diagnostics, decision: planned.decision };
+          for (const clipId of planned.affectedIds) this._opTrimClip(candidate, { clipId, durationTicks: planned.durationTicks, trimInTick: planned.trimInTick, trimOutTick: planned.trimOutTick }, { replaceReframing: clipId === planned.clipId });
+          const clip = candidate.clips.find(c => c.id === planned.clipId);
+          clip.properties = { ...clip.properties, reframing: planned.reframing };
+          if (planned.projectDurationTicks !== null) candidate.timebase.durationTicks = planned.projectDurationTicks;
+          affectedIds = planned.affectedIds;
+          diagnostics = planned.diagnostics;
+          break;
+        }
         case 'restore_project_history': {
           const snapshot = opParams.snapshot;
           if (!snapshot || snapshot.id !== candidate.id) {
@@ -88,6 +106,11 @@ class OperationExecutor {
           affectedIds = res.affectedIds;
           break;
         }
+        case 'remove_track': {
+          const res = this._opRemoveTrack(candidate, opParams);
+          affectedIds = res.affectedIds;
+          break;
+        }
         case 'insert_clip': {
           const res = this._opInsertClip(candidate, opParams);
           affectedIds = res.affectedIds;
@@ -98,10 +121,18 @@ class OperationExecutor {
           affectedIds = res.affectedIds;
           break;
         }
+        case 'move_clips':
+        case 'delete_clips':
+        case 'duplicate_clips': {
+          const res=require('./clip-batch.js').apply(candidate,operation.type,opParams);affectedIds=res.affectedIds;break;
+        }
         case 'move_clip': {
           const res = this._opMoveClip(candidate, opParams);
           affectedIds = res.affectedIds;
           break;
+        }
+        case 'split_clips': {
+          const res=require('./clip-split').apply(candidate,opParams,this);affectedIds=res.affectedIds;break;
         }
         case 'split_clip': {
           const res = this._opSplitClip(candidate, opParams);
@@ -112,6 +143,42 @@ class OperationExecutor {
           const res = this._opAnimateProperty(candidate, opParams);
           affectedIds = res.affectedIds;
           break;
+        }
+        case 'remove_animation': {
+          const res = this._opRemoveAnimation(candidate, opParams);
+          affectedIds = res.affectedIds;
+          break;
+        }
+        case 'set_layer_mask':
+        case 'remove_layer_mask': {
+          const clip = this._animationClip(candidate, opParams.clipId);
+          if (!['video','graphic','text'].includes(clip.type)) throw Object.assign(new Error('Masks require a visual clip'), {code:'VISUAL_MASK_ONLY'});
+          if ((candidate.clips || []).some(c => c.properties?.subject_safe || c.properties?.face_safe?.required))
+            throw Object.assign(new Error('Replan verified scene placement before changing layer masks'), {code:'REVALIDATE_SAFE_LAYOUT_REQUIRED'});
+          if (operation.type === 'set_layer_mask') {
+            const mask = require('./layer-mask.js').validateMask(opParams.mask);
+            clip.properties = {...clip.properties, layer_mask: mask};
+          } else {
+            if (!clip.properties?.layer_mask) throw Object.assign(new Error('Clip has no layer mask'), {code:'MASK_NOT_FOUND'});
+            delete clip.properties.layer_mask;
+            candidate.animations=(candidate.animations||[]).filter(a=>a.clipId!==clip.id||!require('./layer-mask.js').isMaskProperty(a.property));
+          }
+          affectedIds = [clip.id];
+          break;
+        }
+        case 'create_overlap_transition': {
+          const res=this._opCreateOverlapTransition(candidate,opParams);affectedIds=res.affectedIds;break;
+        }
+        case 'set_transition':
+        case 'remove_transition':
+        case 'set_clip_fades': {
+          const res=this._opVisualTransition(candidate,operation.type,opParams);
+          affectedIds=res.affectedIds;
+          break;
+        }
+        case 'set_clip_effect':
+        case 'remove_clip_effect': {
+          const res=this._opSetClipEffect(candidate,operation.type,opParams);affectedIds=res.affectedIds;break;
         }
         case 'apply_effect': {
           const res = this._opApplyEffect(candidate, opParams);
@@ -130,6 +197,13 @@ class OperationExecutor {
         }
         case 'ripple_delete': {
           const res = this._opRippleDelete(candidate, opParams);
+          affectedIds = res.affectedIds;
+          break;
+        }
+        case 'group_layers':
+        case 'ungroup_layers':
+        case 'set_group_transform': {
+          const res = this._opLayerGroup(candidate, operation.type, opParams);
           affectedIds = res.affectedIds;
           break;
         }
@@ -200,6 +274,7 @@ class OperationExecutor {
             project
           };
       }
+      MutationGuards.postflight(project, candidate, operation);
     } catch (err) {
       return {
         success: false,
@@ -235,11 +310,72 @@ class OperationExecutor {
       affectedIds,
       inverse: inverseOp,
       operationId: opId,
+      ...(diagnostics ? { diagnostics } : {}),
       project: candidate
     };
   }
 
+  static assertClipEditable(project, clipOrId) { return MutationGuards.assertClipEditable(project, clipOrId); }
+
   // --- Internal operation handlers ---
+
+  /**
+   * Structural Sharing & Path-Copying Candidate Preparation (PERF-G3-03).
+   * Shares references for unmodified collections while isolating mutated paths,
+   * guaranteeing zero accidental mutation and sub-millisecond timeline operations.
+   */
+  static _shallowCloneClip(c) {
+    if (!c || typeof c !== 'object') return c;
+    const cloned = { ...c };
+    if (c.source) cloned.source = { ...c.source };
+    if (c.properties) {
+      cloned.properties = { ...c.properties };
+      if (c.properties.reframing) {
+        cloned.properties.reframing = { ...c.properties.reframing };
+        if (c.properties.reframing.source_frame_range) {
+          cloned.properties.reframing.source_frame_range = { ...c.properties.reframing.source_frame_range };
+        }
+      }
+    }
+    if (c.transform) cloned.transform = { ...c.transform };
+    if (c.style) cloned.style = { ...c.style };
+    if (Array.isArray(c.effects)) cloned.effects = c.effects.map(e => ({ ...e, parameters: e.parameters ? { ...e.parameters } : {} }));
+    if (c.audio) {
+      cloned.audio = { ...c.audio };
+      if (Array.isArray(c.audio.volumeEnvelope)) {
+        cloned.audio.volumeEnvelope = c.audio.volumeEnvelope.map(pt => ({ ...pt }));
+      }
+    }
+    if (c.metadata) cloned.metadata = { ...c.metadata };
+    if (c.typography) cloned.typography = { ...c.typography };
+    return cloned;
+  }
+
+  static _prepareCandidate(project, operation, opParams) {
+    if (!project || operation.type === 'create_project') return {};
+    if (operation.type === 'restore_project_history') {
+      return structuredClone(project);
+    }
+
+    const candidate = {
+      ...project,
+      assets: Array.isArray(project.assets) ? project.assets.map(a => ({ ...a })) : [],
+      tracks: Array.isArray(project.tracks) ? project.tracks.map(t => ({ ...t })) : [],
+      animations: Array.isArray(project.animations) ? project.animations.map(a => ({
+        ...a,
+        keyframes: Array.isArray(a.keyframes) ? a.keyframes.map(k => ({ ...k })) : []
+      })) : [],
+      clips: Array.isArray(project.clips) ? project.clips.map(c => this._shallowCloneClip(c)) : []
+    };
+    if (project.timebase) candidate.timebase = { ...project.timebase };
+    if (project.canvas) candidate.canvas = { ...project.canvas };
+    if (project.metadata) candidate.metadata = { ...project.metadata };
+    if (Array.isArray(project.layerGroups)) {
+      candidate.layerGroups = project.layerGroups.map(g => ({ ...g, clipIds: Array.isArray(g.clipIds) ? [...g.clipIds] : [] }));
+    }
+
+    return candidate;
+  }
 
   static _opCreateProject(candidate, params = {}) {
     const canvas = params.canvas || {};
@@ -255,6 +391,7 @@ class OperationExecutor {
     const title = params.title || 'Untitled EME Project';
     const id = params.id || `proj-${Date.now()}`;
 
+    for(const key of Object.keys(candidate))delete candidate[key];
     Object.assign(candidate, {
       id,
       schemaVersion: '1.0.0',
@@ -309,7 +446,7 @@ class OperationExecutor {
 
   static _opAddTrack(candidate, params = {}) {
     const kind = params.kind || params.type;
-    if (!params.id || !kind) {
+    if (typeof params.id !== 'string' || !params.id.trim() || !['visual', 'audio'].includes(kind)) {
       const err = new Error('add_track requires id and kind (visual|audio)');
       err.code = 'INVALID_ARGUMENT';
       throw err;
@@ -320,9 +457,10 @@ class OperationExecutor {
       err.code = 'DUPLICATE_ID';
       throw err;
     }
+    if (params.name !== undefined && (typeof params.name !== 'string' || !params.name.trim() || params.name.trim().length > 100)) throw Object.assign(new Error('Track name must be 1–100 characters'), {code:'INVALID_ARGUMENT'});
     const track = {
       id: params.id,
-      name: params.name || params.id,
+      name: params.name?.trim() || params.id,
       kind: kind,
       zIndex: params.zIndex !== undefined ? params.zIndex : candidate.tracks.length,
       muted: !!params.muted,
@@ -330,6 +468,15 @@ class OperationExecutor {
     };
     candidate.tracks.push(track);
     return { affectedIds: [params.id] };
+  }
+
+  static _opRemoveTrack(candidate, params = {}) {
+    const track = (candidate.tracks || []).find(t => t.id === params.trackId);
+    if (!track) throw Object.assign(new Error('Track not found'), {code:'TRACK_NOT_FOUND'});
+    this._assertTrackNotLocked(candidate, track.id);
+    if ((candidate.clips || []).some(c => c.trackId === track.id)) throw Object.assign(new Error('Only empty tracks can be removed; move or delete their clips first'), {code:'TRACK_NOT_EMPTY'});
+    candidate.tracks = candidate.tracks.filter(t => t.id !== track.id);
+    return {affectedIds:[track.id]};
   }
 
   static _opInsertClip(candidate, params = {}) {
@@ -413,7 +560,7 @@ class OperationExecutor {
     return { affectedIds: [params.id] };
   }
 
-  static _opTrimClip(candidate, params = {}) {
+  static _opTrimClip(candidate, params = {}, { replaceReframing = false } = {}) {
     const { clipId, trimInTick, trimOutTick } = params;
     if (!clipId) {
       const err = new Error('trim_clip requires clipId');
@@ -444,6 +591,18 @@ class OperationExecutor {
 
     const targetStart = newStartTick !== undefined ? newStartTick : clip.startTick;
     const targetDuration = newDurationTicks !== undefined ? newDurationTicks : clip.durationTicks;
+    if (!Number.isSafeInteger(targetStart) || targetStart < 0 || !Number.isSafeInteger(targetDuration) || targetDuration <= 0 || !Number.isSafeInteger(targetStart + targetDuration)) {
+      throw Object.assign(new Error('Trim requires nonnegative safe integer start and positive safe integer duration'), { code: 'INVALID_ARGUMENT' });
+    }
+    const originalSourceClip = structuredClone(clip);
+    // Animation offsets are clip-local. A timeline trim preserves the motion at
+    // each remaining absolute timeline time; a source-only slip does not retime it.
+    const slicedAnimations = targetStart !== clip.startTick || targetDuration !== clip.durationTicks
+      ? this._sliceClipAnimations(candidate, clip, targetStart - clip.startTick, targetDuration, clipId)
+      : null;
+
+    const slicedAudio=targetStart!==clip.startTick||targetDuration!==clip.durationTicks?this._sliceAudioEnvelope(clip,targetStart-clip.startTick,targetDuration):null;
+    const slicedFades=require('./transitions').sliceFades(candidate,clip,targetStart-clip.startTick,targetDuration);
 
     // Collision check against other clips on the same track if position or duration changed
     if (newStartTick !== undefined || newDurationTicks !== undefined) {
@@ -458,6 +617,15 @@ class OperationExecutor {
       }
       clip.startTick = targetStart;
       clip.durationTicks = targetDuration;
+    }
+
+    if (['video', 'audio'].includes(clip.type) && originalSourceClip.source?.assetId) {
+      const sourceIn = trimInTick ?? originalSourceClip.source.trimInTick ?? 0;
+      const sourceOut = trimOutTick ?? originalSourceClip.source.trimOutTick ?? (sourceIn + originalSourceClip.durationTicks);
+      require('./source-window').validateWindow(candidate, originalSourceClip, sourceIn, sourceOut);
+      if (!Number.isSafeInteger(sourceIn + targetDuration) || sourceIn + targetDuration > sourceOut) {
+        throw Object.assign(new Error('Trim duration exceeds its explicit source window; provide a matching source out-point within available media'), { code: 'SOURCE_RANGE_OUT_OF_BOUNDS' });
+      }
     }
 
     if (trimInTick !== undefined || trimOutTick !== undefined) {
@@ -475,6 +643,10 @@ class OperationExecutor {
       if (trimOutTick !== undefined) clip.source.trimOutTick = trimOutTick;
     }
 
+    if(!replaceReframing)require('./source-frame-binding').rebind(candidate,originalSourceClip,clip);
+    if(slicedAudio)clip.audio.volumeEnvelope=slicedAudio;
+    if(slicedFades)clip.properties.opacity_fades=slicedFades;
+    if (slicedAnimations) candidate.animations = (candidate.animations || []).filter(a => a.clipId !== clipId).concat(slicedAnimations);
     this._updateProjectDuration(candidate);
     return { affectedIds: [clipId] };
   }
@@ -503,6 +675,7 @@ class OperationExecutor {
       throw err;
     }
     this._assertTrackNotLocked(candidate, newTrackId);
+    if((clip.type==='audio')!==(newTrack.kind==='audio'))throw Object.assign(new Error('Clip and destination track kinds must match'),{code:'TRACK_TYPE_MISMATCH'});
 
     // Check collision on destination track
     for (const c of candidate.clips) {
@@ -520,7 +693,7 @@ class OperationExecutor {
     return { affectedIds: [clipId] };
   }
 
-  static _opSplitClip(candidate, params = {}) {
+  static _opSplitClip(candidate, params = {}, internal = {}) {
     const { clipId, splitTick } = params;
     if (!clipId || splitTick === undefined) {
       const err = new Error('split_clip requires clipId and splitTick');
@@ -536,6 +709,8 @@ class OperationExecutor {
     }
     this._assertTrackNotLocked(candidate, clip.trackId);
 
+    if(!Number.isSafeInteger(splitTick))throw Object.assign(new Error('Split tick must be a safe integer'),{code:'INVALID_ARGUMENT'});
+    const originalClip=structuredClone(clip);
     if (splitTick <= clip.startTick || splitTick >= clip.startTick + clip.durationTicks) {
       const err = new Error(`splitTick ${splitTick} must be strictly within clip bounds (${clip.startTick}, ${clip.startTick + clip.durationTicks})`);
       err.code = 'SPLIT_OUT_OF_BOUNDS';
@@ -548,8 +723,11 @@ class OperationExecutor {
       throw err;
     }
 
+    const captionUpdates=internal.compound?[]:require('./clip-split').singlePreflight(candidate,clip,splitTick);
     const firstDuration = splitTick - clip.startTick;
     const secondDuration = clip.durationTicks - firstDuration;
+    const leftAnimations = this._sliceClipAnimations(candidate, clip, 0, firstDuration, clipId);
+    const rightAnimations = this._sliceClipAnimations(candidate, clip, firstDuration, secondDuration, newClipId);
 
     // Create second clip by cloning first
     const secondClip = structuredClone(clip);
@@ -557,20 +735,60 @@ class OperationExecutor {
     secondClip.startTick = splitTick;
     secondClip.durationTicks = secondDuration;
 
-    // Adjust trims if source is attached
-    if (clip.source && clip.source.trimInTick !== undefined) {
-      secondClip.source = {
-        ...clip.source,
-        trimInTick: clip.source.trimInTick + firstDuration
-      };
-      clip.source.trimOutTick = clip.source.trimInTick + firstDuration;
+    // A missing trim-in means source zero, including on source-only imports.
+    if (clip.source?.assetId && ['video','audio'].includes(clip.type)) {
+      const sourceIn=clip.source.trimInTick??0,sourceOut=clip.source.trimOutTick??sourceIn+clip.durationTicks;
+      require('./source-window').validateWindow(candidate,originalClip,sourceIn,sourceIn+firstDuration);
+      require('./source-window').validateWindow(candidate,originalClip,sourceIn+firstDuration,sourceOut);
+      clip.source={...clip.source,trimInTick:sourceIn,trimOutTick:sourceIn+firstDuration};
+      secondClip.source={...secondClip.source,trimInTick:sourceIn+firstDuration,trimOutTick:sourceOut};
     }
+
+    if(clip.type==='audio'&&clip.audio?.volumeEnvelope?.length){
+      secondClip.audio.volumeEnvelope=this._sliceAudioEnvelope(clip,firstDuration,secondDuration);
+      clip.audio.volumeEnvelope=this._sliceAudioEnvelope(clip,0,firstDuration);
+    }
+
+    const leftFades=require('./transitions').sliceFades(candidate,originalClip,0,firstDuration),rightFades=require('./transitions').sliceFades(candidate,originalClip,firstDuration,secondDuration);
+    if(leftFades)clip.properties.opacity_fades=leftFades;
+    if(rightFades)secondClip.properties.opacity_fades=rightFades;
 
     // Shrink first clip
     clip.durationTicks = firstDuration;
 
+    require('./source-frame-binding').rebind(candidate,originalClip,clip);
+    require('./source-frame-binding').rebind(candidate,originalClip,secondClip);
     candidate.clips.push(secondClip);
-    return { affectedIds: [clipId, newClipId] };
+    require('./clip-split').rebindCaptions(candidate,captionUpdates,newClipId);
+    for(const group of candidate.layerGroups||[])if(group.clipIds.includes(clipId))group.clipIds.push(newClipId);
+    candidate.animations = (candidate.animations || []).filter(a => a.clipId !== clipId).concat(leftAnimations, rightAnimations);
+    return { affectedIds: [clipId, newClipId, ...captionUpdates] };
+  }
+
+  static _sliceAudioEnvelope(clip,offset,duration) {
+    if(clip.type!=='audio'||!clip.audio?.volumeEnvelope?.length)return null;
+    AudioEnvelope.validate(clip.audio.volumeEnvelope,clip.durationTicks);
+    return AudioEnvelope.slice(clip.audio.volumeEnvelope,offset,duration);
+  }
+
+  static _sliceClipAnimations(candidate, clip, offset, duration, resultClipId) {
+    const tracks = (candidate.animations || []).filter(a => a.clipId === clip.id);
+    if (!tracks.length) return [];
+    this._animationClip(candidate, clip.id);
+    if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(duration) || duration <= 0) {
+      throw Object.assign(new Error('Animated trim requires integer ticks and a positive duration'), { code: 'INVALID_KEYFRAME_TIME' });
+    }
+    const seen = new Set();
+    return tracks.map(track => {
+      if (seen.has(track.property) || !['transform.x', 'transform.y', 'transform.opacity', 'transform.scale', 'transform.scaleX', 'transform.scaleY', 'transform.rotation',...require('./layer-mask.js').ANIMATION_PROPERTIES].includes(track.property) ||
+          !Array.isArray(track.keyframes) || track.keyframes.some(k => !AnimationCurves.nativeEasing(k.easing))) {
+        throw Object.assign(new Error('Retiming requires unique supported transform or mask animation channels'), { code: 'UNSUPPORTED_ANIMATION_SLICE' });
+      }
+      seen.add(track.property);
+      this._assertMaskAnimationSafe(candidate,track.property);
+      this._validateAnimationKeyframes(clip, track.property, track.keyframes);
+      return { ...track, clipId: resultClipId, keyframes: AnimationCurves.sliceChannel(track.keyframes, offset, duration) };
+    });
   }
 
   static _opAnimateProperty(candidate, params = {}) {
@@ -580,12 +798,8 @@ class OperationExecutor {
       err.code = 'INVALID_ARGUMENT';
       throw err;
     }
-    const clip = (candidate.clips || []).find(c => c.id === clipId);
-    if (!clip) {
-      const err = new Error(`Clip "${clipId}" not found`);
-      err.code = 'CLIP_NOT_FOUND';
-      throw err;
-    }
+    const clip = this._animationClip(candidate, clipId);
+    this._assertMaskAnimationSafe(candidate,property);
 
     // Validate keyframes format and bounds
     const formattedKfs = keyframes.map(kf => {
@@ -598,9 +812,11 @@ class OperationExecutor {
       return {
         offsetTick: offset,
         value: kf.value,
-        easing: kf.easing || 'linear'
+        easing: kf.easing || 'linear',
+        ...(kf.easingDomain !== undefined ? { easingDomain: structuredClone(kf.easingDomain) } : {})
       };
     });
+    this._validateAnimationKeyframes(clip, property, formattedKfs);
 
     candidate.animations = candidate.animations || [];
     let track = candidate.animations.find(a => a.clipId === clipId && a.property === property);
@@ -611,6 +827,79 @@ class OperationExecutor {
     track.keyframes = formattedKfs;
 
     return { affectedIds: [clipId] };
+  }
+
+  static _animationClip(candidate, clipId) {
+    const clip = (candidate.clips || []).find(c => c.id === clipId);
+    if (!clip) throw Object.assign(new Error(`Clip "${clipId}" not found`), { code: 'CLIP_NOT_FOUND' });
+    this._assertTrackNotLocked(candidate, clip.trackId);
+    if (clip.properties?.subject_safe || clip.properties?.face_safe?.required ||
+        (clip.type !== 'text' && (candidate.clips || []).some(c=>c.properties?.subject_safe || c.properties?.face_safe?.required))) {
+      throw Object.assign(new Error('Animation requires replanning the verified scene placement'), { code: 'REVALIDATE_SAFE_LAYOUT_REQUIRED' });
+    }
+    if (clip.metadata?.protected || clip.metadata?.editable === false) {
+      throw Object.assign(new Error('Protected clip cannot be modified'), { code: 'PROTECTED_CLIP' });
+    }
+    return clip;
+  }
+
+  static _assertMaskAnimationSafe(candidate,property) {
+    if(require('./layer-mask.js').isMaskProperty(property)&&(candidate.clips||[]).some(c=>c.properties?.subject_safe||c.properties?.face_safe?.required))
+      throw Object.assign(new Error('Replan verified scene placement before changing animated layer masks'),{code:'REVALIDATE_SAFE_LAYOUT_REQUIRED'});
+  }
+
+  static _validateAnimationKeyframes(clip, property, keyframes) {
+    if (typeof property !== 'string' || !property || !keyframes.length) {
+      throw Object.assign(new Error('Animation requires a property and at least one keyframe; use remove_animation to remove a channel'), { code: 'INVALID_ARGUMENT' });
+    }
+    if(require('./layer-mask.js').isMaskProperty(property)){
+      if(!['video','graphic','text'].includes(clip.type))throw Object.assign(new Error('Animated masks require a visual clip'),{code:'VISUAL_MASK_ONLY'});
+      require('./layer-mask.js').validateAnimation(clip.properties?.layer_mask,property,keyframes,clip.durationTicks);
+    }
+    AnimationCurves.validateKeyframes(keyframes, clip.durationTicks);
+    let previous = -1;
+    for (const kf of keyframes) {
+      if (!Number.isSafeInteger(kf.offsetTick) || kf.offsetTick < 0 || kf.offsetTick > clip.durationTicks || kf.offsetTick <= previous) {
+        throw Object.assign(new Error('Animation keyframes must have unique, increasing integer offsets within the clip duration'), { code: 'INVALID_KEYFRAME_TIME' });
+      }
+      if (typeof kf.value !== 'number' || !Number.isFinite(kf.value) ||
+          (['opacity', 'transform.opacity'].includes(property) && (kf.value < 0 || kf.value > 1)) ||
+          (['transform.scale','transform.scaleX','transform.scaleY'].includes(property) && kf.value <= 0)) {
+        throw Object.assign(new Error('Animation values must be finite numbers; opacity must be between 0 and 1 and scale must be positive'), { code: 'INVALID_KEYFRAME_VALUE' });
+      }
+      previous = kf.offsetTick;
+    }
+  }
+
+  static _opRemoveAnimation(candidate, params = {}) {
+    const { clipId, property } = params;
+    if (!clipId || typeof property !== 'string' || !property) {
+      throw Object.assign(new Error('remove_animation requires clipId and property'), { code: 'INVALID_ARGUMENT' });
+    }
+    this._animationClip(candidate, clipId);
+    const index = (candidate.animations || []).findIndex(a => a.clipId === clipId && a.property === property);
+    if (index < 0) throw Object.assign(new Error(`No animation track found for clip "${clipId}" and property "${property}"`), { code: 'ANIMATION_NOT_FOUND' });
+    candidate.animations.splice(index, 1);
+    return { affectedIds: [clipId] };
+  }
+
+  static _opSetClipEffect(candidate,type,params={}) {
+    const allowed=type==='set_clip_effect'?['clipId','effectType','parameters']:['clipId','effectType'];
+    if(Object.keys(params).length!==allowed.length||allowed.some(k=>!Object.hasOwn(params,k)))throw Object.assign(new Error('Exact clip effect fields are required'),{code:'INVALID_ARGUMENT'});
+    const {clipId,effectType}=params;
+    if(!['invert','brightness','contrast','blur'].includes(effectType))throw Object.assign(new Error('Editable effects are invert, brightness, contrast and Gaussian blur'),{code:'UNSUPPORTED_EFFECT'});
+    const clip=this._animationClip(candidate,clipId);
+    if(!['video','graphic','text'].includes(clip.type))throw Object.assign(new Error('Select a visual clip'),{code:'VISUAL_EFFECT_ONLY'});
+    if(type==='set_clip_effect'){
+      const p=params.parameters,fields=effectType==='invert'?[]:[effectType==='blur'?'radius':'factor'];
+      if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).length!==fields.length||fields.some(k=>!Object.hasOwn(p,k)))throw Object.assign(new Error('Invalid effect parameters'),{code:'INVALID_ARGUMENT'});
+      if(effectType==='blur'){if(!Number.isFinite(p.radius)||p.radius<0||p.radius>64)throw Object.assign(new Error('Blur radius must be between 0 and 64 project pixels'),{code:'INVALID_EFFECT_RADIUS'});}
+      else if(effectType!=='invert'&&(!Number.isFinite(p.factor)||p.factor<0||p.factor>4))throw Object.assign(new Error('Effect factor must be between 0 and 4'),{code:'INVALID_EFFECT_FACTOR'});
+      const effect={type:effectType,parameters:structuredClone(p)},first=(clip.effects||[]).findIndex(e=>e.type===effectType);
+      clip.effects=(clip.effects||[]).flatMap((e,i)=>e.type!==effectType?[e]:i===first?[effect]:[]);
+      if(first===-1)clip.effects.push(effect);
+    }else clip.effects=(clip.effects||[]).filter(e=>e.type!==effectType);
+    return{affectedIds:[clipId]};
   }
 
   static _opApplyEffect(candidate, params = {}) {
@@ -654,24 +943,14 @@ class OperationExecutor {
       throw err;
     }
 
-    const formattedEnvelope = volumeKeyframes.map(kf => {
-      const offset = kf.offsetTick !== undefined ? kf.offsetTick : kf.tickOffset;
-      const volume = kf.volume !== undefined ? kf.volume : kf.gain;
-      if (offset < 0 || offset > clip.durationTicks) {
-        const err = new Error(`Envelope offsetTick ${offset} outside clip bounds [0, ${clip.durationTicks}]`);
-        err.code = 'KEYFRAME_OUT_OF_BOUNDS';
-        throw err;
-      }
-      if (volume < 0 || volume > 2.0) {
-        const err = new Error(`Volume ${volume} outside valid range [0, 2.0]`);
-        err.code = 'INVALID_GAIN';
-        throw err;
-      }
-      return {
-        offsetTick: offset,
-        volume: Number(volume)
-      };
-    });
+    this._assertTrackNotLocked(candidate,clip.trackId);
+    if(clip.metadata?.protected||clip.metadata?.editable===false)throw Object.assign(new Error('Protected audio clip cannot be modified'),{code:'PROTECTED_CLIP'});
+    const formattedEnvelope=volumeKeyframes.map(kf=>({offsetTick:kf.offsetTick??kf.tickOffset,volume:kf.volume??kf.gain}));
+    for(const point of formattedEnvelope){
+      if(point.offsetTick<0||point.offsetTick>clip.durationTicks)throw Object.assign(new Error('Audio keyframe outside clip bounds'),{code:'KEYFRAME_OUT_OF_BOUNDS'});
+      if(point.volume<0||point.volume>2)throw Object.assign(new Error('Audio gain outside valid range 0–2'),{code:'INVALID_GAIN'});
+    }
+    AudioEnvelope.validate(formattedEnvelope,clip.durationTicks);
 
     clip.audio = clip.audio || { volume: 1.0 };
     clip.audio.volumeEnvelope = formattedEnvelope;
@@ -692,8 +971,12 @@ class OperationExecutor {
       throw err;
     }
 
+    if((candidate.layerGroups||[]).some(g=>g.clipIds.includes(clipId)))throw Object.assign(new Error('Ungroup this clip before deleting it'),{code:'GROUP_MEMBER_DELETE_REQUIRES_UNGROUP'});
     const clip = candidate.clips[clipIdx];
     this._assertTrackNotLocked(candidate, clip.trackId);
+    if (clip.metadata?.protected || clip.metadata?.editable === false) {
+      throw Object.assign(new Error('Protected clip cannot be deleted'), { code: 'PROTECTED_CLIP' });
+    }
 
     // Remove clip
     candidate.clips.splice(clipIdx, 1);
@@ -720,6 +1003,7 @@ class OperationExecutor {
       throw err;
     }
 
+    if((candidate.layerGroups||[]).some(g=>g.clipIds.includes(clipId)))throw Object.assign(new Error('Ungroup this clip before ripple deleting it'),{code:'GROUP_MEMBER_DELETE_REQUIRES_UNGROUP'});
     const targetClip = candidate.clips[clipIdx];
     this._assertTrackNotLocked(candidate, targetClip.trackId);
     const { trackId, startTick, durationTicks } = targetClip;
@@ -745,6 +1029,88 @@ class OperationExecutor {
     return { affectedIds: affected };
   }
 
+  static _opCreateOverlapTransition(candidate,params={}) {
+    const Transitions=require('./transitions.js'),AudioEnvelope=require('./audio-envelope.js');
+    const outgoing=this._animationClip(candidate,params.clipId),incoming=this._animationClip(candidate,params.targetClipId),length=params.durationTicks;
+    const reject=message=>{throw Object.assign(new Error(message),{code:'INVALID_OVERLAP_TRANSITION'});};
+    if(typeof params.crossfadeAudio!=='boolean')reject('Declare whether linked source audio should crossfade');
+    if(outgoing.type!=='video'||incoming.type!=='video'||outgoing===incoming||incoming.startTick!==outgoing.startTick+outgoing.durationTicks)reject('Create overlap requires two adjacent video clips in outgoing/incoming order');
+    if(!Transitions.frameAligned(candidate,length)||length<=0||length>Math.min(outgoing.durationTicks,incoming.durationTicks)||length>=outgoing.durationTicks)reject('Choose a frame-aligned overlap shorter than the outgoing clip and no longer than the incoming clip');
+    if(candidate.clips.some(c=>c.type==='video'&&c!==outgoing&&c!==incoming&&c.startTick+c.durationTicks>incoming.startTick))reject('Automatic overlap currently supports the final adjacent video pair only; later footage must be moved explicitly');
+    if((outgoing.effects||[]).some(Transitions.isDissolve))reject('Remove the outgoing dissolve before creating another overlap');
+    const guard=c=>{this._assertTrackNotLocked(candidate,c.trackId);if(c.metadata?.protected||c.metadata?.editable===false)reject('Unlock and unprotect every linked layer before creating an overlap');};
+    const frame=Math.ceil(120000*candidate.timebase.fps.denominator/candidate.timebase.fps.numerator);
+    const audioFor=video=>{
+      const ids=new Set(video.metadata?.linkedAudioClipIds||[]);
+      for(const c of candidate.clips)if(c.type==='audio'&&c.source?.assetId===video.source?.assetId+'-audio'&&c.startTick===video.startTick&&(c.source?.trimInTick||0)===(video.source?.trimInTick||0))ids.add(c.id);
+      const linked=[...ids].map(id=>candidate.clips.find(c=>c.id===id));
+      if(linked.some(c=>!c||c.type!=='audio'||c.startTick!==video.startTick||(c.source?.trimInTick||0)!==(video.source?.trimInTick||0)||Math.abs(c.durationTicks-video.durationTicks)>frame))reject('Linked source audio must align with its video before creating overlap');
+      for(const c of linked)guard(c);return linked;
+    };
+    const outgoingAudio=audioFor(outgoing),incomingAudio=audioFor(incoming),captions=candidate.clips.filter(c=>c.metadata?.captionSourceClipId===incoming.id);
+    for(const c of [outgoing,incoming,...captions])guard(c);
+    if((candidate.layerGroups||[]).some(g=>g.clipIds.includes(outgoing.id)||g.clipIds.includes(incoming.id)))reject('Ungroup the video pair before creating overlap');
+    const lower=candidate.tracks.find(t=>t.id===outgoing.trackId),newZ=lower.zIndex+1;
+    const shifted=candidate.tracks.filter(t=>t.kind==='visual'&&t.zIndex>=newZ);for(const track of shifted){this._assertTrackNotLocked(candidate,track.id);if(candidate.clips.some(c=>c.trackId===track.id&&(c.metadata?.protected||c.metadata?.editable===false)))reject('A protected upper track prevents inserting the incoming layer');}
+    if(new Set(candidate.tracks.filter(t=>t.kind==='visual').map(t=>t.zIndex)).size!==candidate.tracks.filter(t=>t.kind==='visual').length)reject('Resolve duplicate visual track order before creating overlap');
+    for(const track of shifted)track.zIndex++;
+    const unique=base=>{let id=base,n=1;while(candidate.tracks.some(t=>t.id===id))id=base+'_'+n++;return id;};
+    const videoTrack=unique('dissolve_'+incoming.id);this._opAddTrack(candidate,{id:videoTrack,name:'Dissolve · '+incoming.id,kind:'visual',zIndex:newZ});
+    incoming.trackId=videoTrack;
+    const originalProjectDuration=candidate.timebase.durationTicks,originalMax=Math.max(...candidate.clips.map(c=>c.startTick+c.durationTicks));
+    const moved=[incoming,...incomingAudio,...captions];
+    const audioTrackMap=new Map();for(const c of incomingAudio){if(!audioTrackMap.has(c.trackId)){const id=unique('dissolve_audio_'+c.trackId);this._opAddTrack(candidate,{id,name:'Dissolve source audio',kind:'audio',zIndex:candidate.tracks.find(t=>t.id===c.trackId).zIndex});audioTrackMap.set(c.trackId,id);}c.trackId=audioTrackMap.get(c.trackId);}
+    for(const c of moved)c.startTick-=length;
+    if(params.crossfadeAudio){
+      for(const c of outgoingAudio){const base=AudioEnvelope.slice(c.audio?.volumeEnvelope||[],0,outgoing.durationTicks),faded=AudioEnvelope.applyFades(base,outgoing.durationTicks,0,length);this._opSetAudioEnvelope(candidate,{clipId:c.id,volumeKeyframes:AudioEnvelope.slice(faded,0,c.durationTicks)});}
+      for(const c of incomingAudio){const extended=Math.max(c.durationTicks,incoming.durationTicks),base=AudioEnvelope.slice(c.audio?.volumeEnvelope||[],0,extended),faded=AudioEnvelope.applyFades(base,extended,length,0);this._opSetAudioEnvelope(candidate,{clipId:c.id,volumeKeyframes:AudioEnvelope.slice(faded,0,c.durationTicks)});}
+    }
+    this._opVisualTransition(candidate,'set_transition',{clipId:outgoing.id,targetClipId:incoming.id,durationTicks:length});
+    const nextMax=Math.max(...candidate.clips.map(c=>c.startTick+c.durationTicks));
+    if(originalProjectDuration===originalMax&&nextMax<originalMax)candidate.timebase.durationTicks=nextMax;
+    return{affectedIds:[outgoing.id,...moved.map(c=>c.id),...(params.crossfadeAudio?outgoingAudio.map(c=>c.id):[]),videoTrack,...audioTrackMap.values()]};
+  }
+
+  static _opVisualTransition(candidate,type,params={}) {
+    const Transitions=require('./transitions.js'),clip=this._animationClip(candidate,params.clipId);
+    if(clip.type==='audio')throw Object.assign(new Error('Visual transitions require a visual clip'),{code:'VISUAL_TRANSITION_ONLY'});
+    if(candidate.clips.some(c=>c.properties?.subject_safe||c.properties?.face_safe?.required))throw Object.assign(new Error('Revalidate protected scene placement before editing visual transitions'),{code:'REVALIDATE_SAFE_LAYOUT_REQUIRED'});
+    let target;
+    if(type==='set_transition'){
+      target=this._animationClip(candidate,params.targetClipId);
+      clip.effects=(clip.effects||[]).filter(e=>!Transitions.isDissolve(e));
+      clip.effects.push({type:'transition',parameters:{transitionType:'cross_dissolve',alignment:'overlap',targetClipId:target.id,durationTicks:params.durationTicks}});
+    }else if(type==='remove_transition'){
+      if(!(clip.effects||[]).some(Transitions.isDissolve))throw Object.assign(new Error('Clip has no outgoing dissolve'),{code:'TRANSITION_NOT_FOUND'});
+      clip.effects=clip.effects.filter(e=>!Transitions.isDissolve(e));
+    }else{
+      clip.properties={...clip.properties,opacity_fades:{fadeInTicks:params.fadeInTicks,fadeOutTicks:params.fadeOutTicks}};
+      Transitions.validateFades(candidate,clip);
+      if(params.fadeInTicks===0&&params.fadeOutTicks===0)delete clip.properties.opacity_fades;
+    }
+    Transitions.validateProject(candidate);return{affectedIds:[clip.id,...(target?[target.id]:[])]};
+  }
+
+  static _opLayerGroup(candidate, type, params = {}) {
+    const Groups=require('./layer-groups.js');
+    const groupId=params.groupId;
+    if(typeof groupId!=='string'||!groupId.trim())throw Object.assign(new Error('Group operation requires groupId'),{code:'INVALID_ARGUMENT'});
+    candidate.layerGroups=candidate.layerGroups||[];
+    let group=candidate.layerGroups.find(g=>g.id===groupId);
+    if(type==='group_layers'){
+      if(group)throw Object.assign(new Error('Group ID already exists'),{code:'DUPLICATE_ID'});
+      group={id:groupId,name:params.name,clipIds:structuredClone(params.clipIds),transform:Groups.normalizeTransform()};
+    }else if(!group)throw Object.assign(new Error('Layer group not found'),{code:'GROUP_NOT_FOUND'});
+    if(!Array.isArray(group.clipIds))throw Object.assign(new Error('Group requires clipIds'),{code:'INVALID_ARGUMENT'});
+    for(const id of group.clipIds){const c=candidate.clips.find(c=>c.id===id);if(!c)throw Object.assign(new Error('Group clip not found: '+id),{code:'CLIP_NOT_FOUND'});this._assertTrackNotLocked(candidate,c.trackId);if(c.metadata?.protected||c.metadata?.editable===false)throw Object.assign(new Error('Protected clip cannot be grouped or transformed'),{code:'PROTECTED_CLIP'});}
+    if(candidate.clips.some(c=>c.properties?.subject_safe||c.properties?.face_safe?.required))throw Object.assign(new Error('Replan verified scene placement before editing layer groups'),{code:'REVALIDATE_SAFE_LAYOUT_REQUIRED'});
+    if(type==='group_layers')candidate.layerGroups.push(group);
+    else if(type==='set_group_transform'){if(!params.transform||typeof params.transform!=='object'||Array.isArray(params.transform)||!Object.keys(params.transform).length)throw Object.assign(new Error('Group transform edit requires a nonempty transform object'),{code:'INVALID_ARGUMENT'});group.transform=Groups.normalizeTransform({...group.transform,...params.transform});}
+    else{if(!Groups.isIdentity(group.transform))throw Object.assign(new Error('Reset the group transform before ungrouping; transformed group compositing cannot be silently discarded'),{code:'GROUP_TRANSFORM_REQUIRES_RESET'});candidate.layerGroups=candidate.layerGroups.filter(g=>g.id!==groupId);}
+    Groups.validateProject(candidate);
+    return {affectedIds:[groupId,...group.clipIds]};
+  }
+
   static _opReorderTracks(candidate, params = {}) {
     const { trackOrders } = params;
     if (!Array.isArray(trackOrders) || trackOrders.length === 0) {
@@ -753,21 +1119,37 @@ class OperationExecutor {
       throw err;
     }
 
-    const affected = [];
+    const affected = [], seen = new Set();
+    if ((candidate.clips || []).some(c => c.properties?.subject_safe || c.properties?.face_safe?.required))
+      throw Object.assign(new Error('Replan verified scene placement before reordering layers'), {code:'REVALIDATE_SAFE_LAYOUT_REQUIRED'});
     for (const order of trackOrders) {
+      if (!order || seen.has(order.trackId)) throw Object.assign(new Error('Track order entries must reference distinct tracks'), {code:'INVALID_ARGUMENT'});
+      seen.add(order.trackId);
       const track = (candidate.tracks || []).find(t => t.id === order.trackId);
       if (!track) {
         const err = new Error(`Track "${order.trackId}" not found`);
         err.code = 'TRACK_NOT_FOUND';
         throw err;
       }
-      if (!Number.isInteger(order.zIndex)) {
+      if (!Number.isSafeInteger(order.zIndex)) {
         const err = new Error(`zIndex must be an integer. Got: ${order.zIndex}`);
         err.code = 'INVALID_ARGUMENT';
         throw err;
       }
+      if (track.zIndex !== order.zIndex) {
+        this._assertTrackNotLocked(candidate, track.id);
+        for (const c of candidate.clips || []) if (c.trackId === track.id) this._animationClip(candidate, c.id);
+      }
       track.zIndex = order.zIndex;
       affected.push(track.id);
+    }
+
+    const indices = new Set();
+    for (const track of candidate.tracks || []) {
+      if (track.kind !== 'visual') continue; // Audio tracks do not share the visual stacking order.
+      const key = `${track.kind}:${track.zIndex}`;
+      if (indices.has(key)) throw Object.assign(new Error('Visual tracks require distinct zIndex values when reordering'), {code:'INVALID_ARGUMENT'});
+      indices.add(key);
     }
 
     return { affectedIds: affected };
@@ -786,6 +1168,11 @@ class OperationExecutor {
       const err = new Error(`Clip "${clipId}" not found`);
       err.code = 'CLIP_NOT_FOUND';
       throw err;
+    }
+
+    this._assertTrackNotLocked(candidate, clip.trackId);
+    if (clip.metadata?.protected || clip.metadata?.editable === false) {
+      throw Object.assign(new Error('Protected clip cannot be modified'), { code: 'PROTECTED_CLIP' });
     }
 
     if (params.assetId !== undefined) {
@@ -812,12 +1199,15 @@ class OperationExecutor {
   }
 
   static _opUpdateKeyframe(candidate, params = {}) {
-    const { clipId, property, offsetTick, value, easing } = params;
+    const { clipId, property, offsetTick, value, easing, easingDomain } = params;
     if (!clipId || !property || offsetTick === undefined) {
       const err = new Error('update_keyframe requires clipId, property, and offsetTick');
       err.code = 'INVALID_ARGUMENT';
       throw err;
     }
+
+    const clip = this._animationClip(candidate, clipId);
+    this._assertMaskAnimationSafe(candidate,property);
 
     const anim = (candidate.animations || []).find(a => a.clipId === clipId && a.property === property);
     if (!anim) {
@@ -834,7 +1224,9 @@ class OperationExecutor {
     }
 
     if (value !== undefined) kf.value = value;
-    if (easing !== undefined) kf.easing = easing;
+    if (easing !== undefined) { kf.easing = easing; delete kf.easingDomain; }
+    if (easingDomain !== undefined) kf.easingDomain = structuredClone(easingDomain);
+    this._validateAnimationKeyframes(clip, property, anim.keyframes);
 
     return { affectedIds: [clipId] };
   }
@@ -861,74 +1253,48 @@ class OperationExecutor {
 
   static _opRippleTrim(candidate, params = {}) {
     const { clipId, edge, deltaTicks } = params;
-    if (!clipId || !edge || deltaTicks === undefined) {
-      const err = new Error('ripple_trim requires clipId, edge ("start"|"end"|"in"|"out"), and deltaTicks');
-      err.code = 'INVALID_ARGUMENT';
-      throw err;
+    if (!clipId || !edge || !Number.isSafeInteger(deltaTicks)) {
+      throw Object.assign(new Error('ripple_trim requires clipId, edge and integer deltaTicks'), { code: 'INVALID_ARGUMENT' });
     }
     const normEdge = (edge === 'in' || edge === 'start') ? 'start' : (edge === 'out' || edge === 'end') ? 'end' : edge;
     if (normEdge !== 'start' && normEdge !== 'end') {
-      const err = new Error(`Invalid edge: "${edge}". Must be "start", "end", "in", or "out".`);
-      err.code = 'INVALID_ARGUMENT';
-      throw err;
+      throw Object.assign(new Error(`Invalid edge: "${edge}"`), { code: 'INVALID_ARGUMENT' });
     }
-    const clip = (candidate.clips || []).find(c => c.id === clipId);
-    if (!clip) {
-      const err = new Error(`Clip "${clipId}" not found`);
-      err.code = 'CLIP_NOT_FOUND';
-      throw err;
+    const clip = this._animationClip(candidate, clipId);
+    if (deltaTicks === 0) return { affectedIds: [] };
+    const oldEnd = clip.startTick + clip.durationTicks;
+    const newDuration = clip.durationTicks + (normEdge === 'end' ? deltaTicks : -deltaTicks);
+    if (newDuration <= 0) {
+      throw Object.assign(new Error('Ripple trim would result in non-positive duration'), { code: 'INVALID_DURATION' });
     }
-    this._assertTrackNotLocked(candidate, clip.trackId);
+    const sliced = this._sliceClipAnimations(candidate, clip, normEdge === 'start' ? deltaTicks : 0, newDuration, clipId);
+    const slicedAudio=this._sliceAudioEnvelope(clip,normEdge==='start'?deltaTicks:0,newDuration);
+    const slicedFades=require('./transitions').sliceFades(candidate,clip,normEdge==='start'?deltaTicks:0,newDuration);
+    const shift = normEdge === 'end' ? deltaTicks : params.rippleShiftDownstream ? -deltaTicks : 0;
+    const downstream = shift ? (candidate.clips || []).filter(c => c.trackId === clip.trackId && c.id !== clipId && c.startTick >= oldEnd) : [];
+    for (const other of downstream) this._animationClip(candidate, other.id);
+    this._adjustSourceWindow(candidate, clip, normEdge === 'start' ? deltaTicks : 0, normEdge === 'end' ? deltaTicks : 0);
+    // A ripple-in edit removes the head and closes the gap. Without the explicit
+    // ripple flag, moving only the in-point leaves its absolute timeline end fixed.
+    if (normEdge === 'start' && !params.rippleShiftDownstream) clip.startTick += deltaTicks;
+    clip.durationTicks = newDuration;
+    if(slicedAudio)clip.audio.volumeEnvelope=slicedAudio;
+    if(slicedFades)clip.properties.opacity_fades=slicedFades;
+    for (const other of downstream) other.startTick += shift;
+    candidate.animations = (candidate.animations || []).filter(a => a.clipId !== clipId).concat(sliced);
+    this._updateProjectDuration(candidate);
+    return { affectedIds: [clipId, ...downstream.map(c => c.id)] };
+  }
 
-    const oldStart = clip.startTick;
-    const oldDuration = clip.durationTicks;
-    const oldEnd = oldStart + oldDuration;
-
-    if (normEdge === 'end') {
-      const newDuration = oldDuration + deltaTicks;
-      if (newDuration <= 0) {
-        const err = new Error(`Ripple trim would result in non-positive duration: ${newDuration}`);
-        err.code = 'INVALID_DURATION';
-        throw err;
-      }
-      clip.durationTicks = newDuration;
-      if (clip.source && clip.source.trimOutTick !== undefined) {
-        clip.source.trimOutTick += deltaTicks;
-      }
-      // Shift downstream clips on same track
-      const affected = [clipId];
-      for (const other of candidate.clips || []) {
-        if (other.trackId === clip.trackId && other.id !== clipId && other.startTick >= oldEnd) {
-          other.startTick += deltaTicks;
-          affected.push(other.id);
-        }
-      }
-      this._updateProjectDuration(candidate);
-      return { affectedIds: affected };
-    } else { // edge === 'start'
-      const newDuration = oldDuration - deltaTicks;
-      if (newDuration <= 0) {
-        const err = new Error(`Ripple trim would result in non-positive duration: ${newDuration}`);
-        err.code = 'INVALID_DURATION';
-        throw err;
-      }
-      clip.startTick += deltaTicks;
-      clip.durationTicks = newDuration;
-      if (clip.source) {
-        clip.source.trimInTick = (clip.source.trimInTick || 0) + deltaTicks;
-      }
-      const affected = [clipId];
-      if (params.rippleShiftDownstream) {
-        for (const other of candidate.clips || []) {
-          if (other.trackId === clip.trackId && other.id !== clipId && other.startTick >= oldEnd) {
-            other.startTick -= deltaTicks;
-            affected.push(other.id);
-          }
-        }
-      }
-      this._updateProjectDuration(candidate);
-      return { affectedIds: affected };
-    }
+  static _adjustSourceWindow(candidate, clip, inDelta, outDelta) {
+    if (!clip.source || !['video', 'audio'].includes(clip.type)) return;
+    if(!Number.isSafeInteger(inDelta)||!Number.isSafeInteger(outDelta))throw Object.assign(new Error('Source offsets require safe integer ticks'),{code:'INVALID_ARGUMENT'});
+    const originalClip=structuredClone(clip);
+    const oldIn=clip.source.trimInTick??0,oldOut=clip.source.trimOutTick??oldIn+clip.durationTicks;
+    const nextIn=oldIn+inDelta,nextOut=oldOut+outDelta;
+    require('./source-window').validateWindow(candidate,clip,nextIn,nextOut);
+    clip.source.trimInTick=nextIn;clip.source.trimOutTick=nextOut;
+    require('./source-frame-binding').rebind(candidate,originalClip,clip);
   }
 
   static _opSlipClip(candidate, params = {}) {
@@ -946,100 +1312,67 @@ class OperationExecutor {
     }
     this._assertTrackNotLocked(candidate, clip.trackId);
 
-    clip.source = clip.source || {};
-    const curIn = clip.source.trimInTick || 0;
-    const curOut = clip.source.trimOutTick !== undefined ? clip.source.trimOutTick : (curIn + clip.durationTicks);
-
-    const newIn = curIn + deltaTicks;
-    const newOut = curOut + deltaTicks;
-
-    if (newIn < 0) {
-      const err = new Error(`Slip out of bounds: new trimInTick would be ${newIn} < 0`);
-      err.code = 'SLIP_OUT_OF_BOUNDS';
-      throw err;
-    }
-
-    if (clip.source.assetId) {
-      const asset = (candidate.assets || []).find(a => a.id === clip.source.assetId);
-      if (asset && asset.durationTicks && newOut > asset.durationTicks) {
-        const err = new Error(`Slip out of bounds: new trimOutTick ${newOut} exceeds asset duration ${asset.durationTicks}`);
-        err.code = 'SLIP_OUT_OF_BOUNDS';
-        throw err;
-      }
-    }
+    if(!Number.isSafeInteger(deltaTicks))throw Object.assign(new Error('Slip requires safe integer deltaTicks'),{code:'INVALID_ARGUMENT'});
+    if(!['video','audio'].includes(clip.type)||!clip.source?.assetId)throw Object.assign(new Error('Slip requires a timed video or audio source'),{code:'CLIP_TYPE_MISMATCH'});
+    const originalClip=structuredClone(clip);
+    const curIn=clip.source.trimInTick??0,curOut=clip.source.trimOutTick??curIn+clip.durationTicks;
+    const newIn=curIn+deltaTicks,newOut=curOut+deltaTicks;
+    require('./source-window').validateWindow(candidate,clip,newIn,newOut,'SLIP_OUT_OF_BOUNDS');
 
     clip.source.trimInTick = newIn;
     clip.source.trimOutTick = newOut;
+    require('./source-frame-binding').rebind(candidate,originalClip,clip);
     return { affectedIds: [clipId] };
   }
 
   static _opSlideClip(candidate, params = {}) {
     const { clipId, deltaTicks } = params;
-    if (!clipId || deltaTicks === undefined) {
-      const err = new Error('slide_clip requires clipId and deltaTicks');
-      err.code = 'INVALID_ARGUMENT';
-      throw err;
+    if (!clipId || !Number.isSafeInteger(deltaTicks)) {
+      throw Object.assign(new Error('slide_clip requires clipId and integer deltaTicks'), { code: 'INVALID_ARGUMENT' });
     }
-    const clip = (candidate.clips || []).find(c => c.id === clipId);
-    if (!clip) {
-      const err = new Error(`Clip "${clipId}" not found`);
-      err.code = 'CLIP_NOT_FOUND';
-      throw err;
-    }
-    this._assertTrackNotLocked(candidate, clip.trackId);
-
-    const trackClips = (candidate.clips || [])
-      .filter(c => c.trackId === clip.trackId)
-      .sort((a, b) => a.startTick - b.startTick);
-
+    const clip = this._animationClip(candidate, clipId);
+    if (deltaTicks === 0) return { affectedIds: [] };
+    const trackClips = (candidate.clips || []).filter(c => c.trackId === clip.trackId).sort((a, b) => a.startTick - b.startTick);
     const idx = trackClips.findIndex(c => c.id === clipId);
     const prevClip = idx > 0 ? trackClips[idx - 1] : null;
     const nextClip = idx < trackClips.length - 1 ? trackClips[idx + 1] : null;
-
-    if (deltaTicks < 0) {
-      if (!prevClip) {
-        const err = new Error('Cannot slide left without preceding adjacent clip');
-        err.code = 'SLIDE_BOUNDARY_ERROR';
-        throw err;
-      }
-      if (prevClip.durationTicks + deltaTicks <= 0) {
-        const err = new Error('Slide delta exceeds preceding clip duration');
-        err.code = 'INVALID_DURATION';
-        throw err;
-      }
+    if ((deltaTicks < 0 && !prevClip) || (deltaTicks > 0 && !nextClip) ||
+        (prevClip && prevClip.startTick + prevClip.durationTicks !== clip.startTick) ||
+        (nextClip && clip.startTick + clip.durationTicks !== nextClip.startTick)) {
+      throw Object.assign(new Error('Sliding requires adjacent neighbors at the changed boundaries'), { code: 'SLIDE_BOUNDARY_ERROR' });
+    }
+    for (const neighbor of [prevClip, nextClip].filter(Boolean)) this._animationClip(candidate, neighbor.id);
+    if ((prevClip && prevClip.durationTicks + deltaTicks <= 0) || (nextClip && nextClip.durationTicks - deltaTicks <= 0)) {
+      throw Object.assign(new Error('Slide delta exceeds a neighboring clip duration'), { code: 'INVALID_DURATION' });
+    }
+    // The middle clip moves intact, so its source and clip-local keyframes stay
+    // unchanged. Only its neighbors have their animation/source windows sliced.
+    const replacements = [];
+    if (prevClip) {
+      replacements.push(...this._sliceClipAnimations(candidate, prevClip, 0, prevClip.durationTicks + deltaTicks, prevClip.id));
+      const fades=require('./transitions').sliceFades(candidate,prevClip,0,prevClip.durationTicks+deltaTicks);if(fades)prevClip.properties.opacity_fades=fades;
+      const audio=this._sliceAudioEnvelope(prevClip,0,prevClip.durationTicks+deltaTicks);
+      if(audio)prevClip.audio.volumeEnvelope=audio;
+      this._adjustSourceWindow(candidate, prevClip, 0, deltaTicks);
       prevClip.durationTicks += deltaTicks;
-      clip.startTick += deltaTicks;
-      if (nextClip) {
-        nextClip.startTick += deltaTicks;
-        nextClip.durationTicks -= deltaTicks;
-      }
-    } else if (deltaTicks > 0) {
-      if (!nextClip) {
-        const err = new Error('Cannot slide right without succeeding adjacent clip');
-        err.code = 'SLIDE_BOUNDARY_ERROR';
-        throw err;
-      }
-      if (nextClip.durationTicks - deltaTicks <= 0) {
-        const err = new Error('Slide delta exceeds succeeding clip duration');
-        err.code = 'INVALID_DURATION';
-        throw err;
-      }
-      if (prevClip) {
-        prevClip.durationTicks += deltaTicks;
-      }
-      clip.startTick += deltaTicks;
+    }
+    if (nextClip) {
+      replacements.push(...this._sliceClipAnimations(candidate, nextClip, deltaTicks, nextClip.durationTicks - deltaTicks, nextClip.id));
+      const fades=require('./transitions').sliceFades(candidate,nextClip,deltaTicks,nextClip.durationTicks-deltaTicks);if(fades)nextClip.properties.opacity_fades=fades;
+      const audio=this._sliceAudioEnvelope(nextClip,deltaTicks,nextClip.durationTicks-deltaTicks);
+      if(audio)nextClip.audio.volumeEnvelope=audio;
+      this._adjustSourceWindow(candidate, nextClip, deltaTicks, 0);
       nextClip.startTick += deltaTicks;
       nextClip.durationTicks -= deltaTicks;
     }
-
-    const affected = [clipId];
-    if (prevClip) affected.push(prevClip.id);
-    if (nextClip) affected.push(nextClip.id);
-    return { affectedIds: affected };
+    clip.startTick += deltaTicks;
+    const adjusted = new Set([prevClip?.id, nextClip?.id].filter(Boolean));
+    candidate.animations = (candidate.animations || []).filter(a => !adjusted.has(a.clipId)).concat(replacements);
+    return { affectedIds: [clipId, ...adjusted] };
   }
 
   static _opSetTrackState(candidate, params = {}) {
-    const { trackId, muted, locked, visible } = params;
+    const { trackId, muted, locked, visible, name } = params;
     if (!trackId) {
       const err = new Error('set_track_state requires trackId');
       err.code = 'INVALID_ARGUMENT';
@@ -1051,7 +1384,13 @@ class OperationExecutor {
       err.code = 'TRACK_NOT_FOUND';
       throw err;
     }
-    if (muted !== undefined) track.muted = !!muted;
+    for (const [key, value] of Object.entries({muted, locked, visible})) if (value !== undefined && typeof value !== 'boolean') throw Object.assign(new Error(`${key} must be boolean`), {code:'INVALID_ARGUMENT'});
+    if (name !== undefined) {
+      this._assertTrackNotLocked(candidate, track.id);
+      if (typeof name !== 'string' || !name.trim() || name.trim().length > 100) throw Object.assign(new Error('Track name must be 1–100 characters'), {code:'INVALID_ARGUMENT'});
+      track.name = name.trim();
+    }
+    if (muted !== undefined) track.muted = muted;
     if (locked !== undefined) track.locked = !!locked;
     if (visible !== undefined) track.visible = !!visible;
     return { affectedIds: [trackId] };

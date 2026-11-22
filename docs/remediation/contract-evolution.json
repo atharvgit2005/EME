@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "baselineSha256": "cc8f0ae2a7e0bde2b2257734f019a2ffbf5b7766b4ecfd6a78d6e55e5c162216",
+  "contractUpdates": [
+    {
+      "path": "schema/eme-project.v1.schema.json",
+      "previousSha256": "8b238aa487f0a029a080e7dbef7812578339561d7542276ebb8b18a5cb21fafd",
+      "sha256": "1c099897559728b43b97b3702362d1e2e9e1c95bac54eceb20eaf36083c1b39f",
+      "reason": "Add optional single-level layerGroups and expanded curve easing serialization; existing fixture files remain frozen.",
+      "evidence": "tests/layer-groups.test.js; tests/animation-curves.test.js; tests/contracts-replay.test.js"
+    }
+  ]
+}

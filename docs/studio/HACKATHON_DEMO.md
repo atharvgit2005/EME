@@ -87,8 +87,11 @@ to 30 fps with an explicitly labelled **generated tone** for audio QA. It does n
 claim to preserve the speaker's voice. That media and the browser evidence are
 local artifacts, not bundled or licensed demonstration assets.
 
-TigerGraph, Socket and AIGI are not integrated in this slice. Wispr Flow can dictate
-into the ordinary request field; there is no embedded Flow SDK integration.
+The original scene-placement slice did not include partner integrations. Current
+Studio adds [Wispr voice requests and viaSocket workflow adapters](PARTNER_INTEGRATIONS.md),
+with viaSocket live-verified and Wispr awaiting credentials, plus the separately documented
+[TigerGraph design memory](TIGERGRAPH.md). Socket security scanning and AIGI are
+not integrated in this slice.
 
 ## Verification
 

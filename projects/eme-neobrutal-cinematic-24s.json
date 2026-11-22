@@ -1,0 +1,84 @@
+{
+  "id": "proj_eme_neobrutal_cinematic_24s",
+  "schemaVersion": "1.0.0",
+  "revision": 1,
+  "title": "EME Neo-Brutalist Cinematic Trailer (24s)",
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "aspectRatio": "16:9",
+    "backgroundColor": "#FFDE59"
+  },
+  "timebase": {
+    "fps": {
+      "numerator": 30,
+      "denominator": 1
+    },
+    "ticksPerSecond": 120000,
+    "durationTicks": 2880000,
+    "endpointConvention": "half-open"
+  },
+  "assets": [
+    {
+      "id": "asset_master_soundtrack",
+      "type": "audio",
+      "src": "eme-neobrutal-motion/assets/master_soundtrack.m4a",
+      "sha256": "9b11dae62ae14d89f61019fcab1a05a82f7ae088bacc3af1e37092d98753710c"
+    },
+    {
+      "id": "asset_eme_demo",
+      "type": "video",
+      "src": "eme-neobrutal-motion/assets/eme-demo.mp4",
+      "sha256": "2d0bd87c70abd51067d2cde0e288b07acdb102f6686562251dd6b6928caa8fa1"
+    },
+    {
+      "id": "asset_bezier_handles",
+      "type": "image",
+      "src": "eme-neobrutal-motion/assets/eme-bezier-handles.png",
+      "sha256": "19e5468a8e599739ca8c49ac1cbea0ae769e5c7a9b6c151e6403e09121dacc2e"
+    },
+    {
+      "id": "asset_studio_design",
+      "type": "image",
+      "src": "eme-neobrutal-motion/assets/eme-studio-design.png",
+      "sha256": "cb92ed95622677ff97f818a749558cbb0e809cabd435bdc4de56b33cc13b59a8"
+    }
+  ],
+  "tracks": [
+    {
+      "id": "track_video_cinematic",
+      "name": "V1 - Neo-Brutalist Scope Visuals",
+      "kind": "visual",
+      "zIndex": 1,
+      "muted": false,
+      "locked": false
+    },
+    {
+      "id": "track_audio_mix",
+      "name": "A1 - Blake Voiceover & Cinematic Score",
+      "kind": "audio",
+      "zIndex": 0,
+      "muted": false,
+      "locked": false
+    }
+  ],
+  "clips": [
+    {
+      "id": "clip_visual_hook",
+      "trackId": "track_video_cinematic",
+      "type": "graphic",
+      "startTick": 0,
+      "durationTicks": 2880000,
+      "assetId": "asset_bezier_handles"
+    },
+    {
+      "id": "clip_audio_master",
+      "trackId": "track_audio_mix",
+      "type": "audio",
+      "startTick": 0,
+      "durationTicks": 2880000,
+      "assetId": "asset_master_soundtrack"
+    }
+  ]
+}
+

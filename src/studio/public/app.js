@@ -68,6 +68,7 @@ async function editorCommand(command, body = {}) {
   return result;
 }
 function buttons() {
+  window.emeVoice?.update();
   const busy = working || state?.busy;
   for (const id of [
     "demo",
@@ -80,12 +81,16 @@ function buttons() {
     "sequence-settings",
   ])
     $(id).disabled = !!busy;
+  if (window.emeVoice?.isBusy()) $("send").disabled = true;
   $("export").disabled = !!busy || !state?.executionId || !!state?.proposal;
   window.emeTimeline?.updateButtons();
   window.emeInspector?.render();
+  window.emeViewerControls?.render();
+  window.emeMaskControls?.render();
   $("undo").disabled = !!busy || !state?.canUndo;
   $("redo").disabled = !!busy || !state?.canRedo;
-  $("play").disabled =
+  window.emeTrackControls?.render();
+  $("play").disabled = (mode === "media" && mediaPreview?.type === "image") ||
     !state?.project.clips.some((c) =>
       ["video", "audio", "graphic", "text"].includes(c.type),
     ) && !mediaPreview;
@@ -212,14 +217,14 @@ function renderMedia(force = false) {
   $("media-list").innerHTML = media
     .map(
       (m) =>
-        `<article class="media-card" draggable="true" data-media-drag="${escape(m.id)}"><button class="media-thumb" data-preview="${escape(m.id)}" title="Preview source" aria-label="Preview ${escape(m.name)}">${m.type === "video" ? `<img class="media-image" src="/api/media/${m.id}?poster" alt="${escape(m.name)}">` : '<span class="audio-thumb">♫</span>'}<span class="media-duration">${clock(m.duration)}</span></button><div class="media-info"><span class="media-name" title="${escape(m.name)}">${escape(m.name)}</span><button class="media-add" data-media="${escape(m.id)}" aria-label="Add ${escape(m.name)} to timeline" title="Add to timeline">＋</button></div><div class="media-caption">${m.type === "video" ? m.width + " × " + m.height : "AUDIO"} · ${m.generated ? "GENERATED" : "LOCAL"}</div>${m.type === "video" ? `<button class="scene-open text-button" data-scene="${escape(m.id)}">Understand scene ↗</button>` : ""}</article>`,
+        `<article class="media-card" draggable="true" data-media-drag="${escape(m.id)}"><button class="media-thumb" data-preview="${escape(m.id)}" title="Preview source" aria-label="Preview ${escape(m.name)}">${m.type === "video" || m.type === "image" ? `<img class="media-image" src="/api/media/${m.id}?poster" alt="${escape(m.name)}">` : '<span class="audio-thumb">♫</span>'}<span class="media-duration">${m.type === "image" ? "STILL" : clock(m.duration)}</span></button><div class="media-info"><span class="media-name" title="${escape(m.name)}">${escape(m.name)}</span><button class="media-add" data-media="${escape(m.id)}" aria-label="Add ${escape(m.name)} to timeline" title="Add to timeline">＋</button></div><div class="media-caption">${m.type === "video" || m.type === "image" ? m.width + " × " + m.height : "AUDIO"} · ${m.generated ? "GENERATED" : "LOCAL"}</div>${m.type === "video" ? `<button class="scene-open text-button" data-scene="${escape(m.id)}">Understand scene ↗</button>` : ""}</article>`,
     )
     .join("");
   for (const button of document.querySelectorAll("[data-scene]"))
     button.onclick = () => window.emeScene?.open(button.dataset.scene);
   for (const button of document.querySelectorAll("[data-media]"))
     button.onclick = () =>
-      action(() => editorCommand("import", { mediaId: button.dataset.media }));
+      action(() => editorCommand("import", { mediaId: button.dataset.media, ...(state.media.find(m=>m.id===button.dataset.media)?.type==='image'?{startTick:window.emeTimeline.quantize(cursor*120000)}:{}) }));
   for (const button of document.querySelectorAll("[data-preview]"))
     button.onclick = () => previewMedia(button.dataset.preview);
   for (const card of document.querySelectorAll("[data-media-drag]"))
@@ -230,6 +235,7 @@ function renderMedia(force = false) {
 }
 function renderTimeline() {
   window.emeTimeline?.render();
+  window.emeTrackControls?.render();
 }
 function renderMessages() {
   const key = JSON.stringify(state.messages.map((m) => m.id));
@@ -264,26 +270,16 @@ function fitViewer() {
   $("canvas").style.width = Math.max(1, width * scale) + "px";
   $("canvas").style.height = Math.max(1, height * scale) + "px";
 }
+function animationValue(c, property, fallback) {
+  const fps=state.project.timebase.fps;
+  const frameTicks=120000*fps.denominator/fps.numerator;
+  const tick=Math.round(Math.floor(cursor*120000/frameTicks+1e-7)*frameTicks);
+  const keys=(state.project.animations || []).find(a=>a.clipId===c.id && a.property===property)?.keyframes;
+  return window.emeAnimationCurves.evaluateChannel(keys,tick-c.startTick,fallback);
+}
+window.emeAnimationValue = animationValue;
 function designGraphic(c, ratio) {
-  const at = cursor * 120000 - c.startTick;
-  function channel(property, fallback) {
-    const keys = state.project.animations.find(
-      (a) => a.clipId === c.id && a.property === property,
-    )?.keyframes;
-    if (!keys?.length) return fallback;
-    if (at <= keys[0].offsetTick) return keys[0].value;
-    for (let i = 1; i < keys.length; i++)
-      if (at < keys[i].offsetTick) {
-        const a = keys[i - 1],
-          b = keys[i];
-        return (
-          a.value +
-          ((b.value - a.value) * (at - a.offsetTick)) /
-            (b.offsetTick - a.offsetTick)
-        );
-      }
-    return keys.at(-1).value;
-  }
+  const channel = (property, fallback) => animationValue(c, property, fallback);
   const t = c.transform || {};
   return `<img class="design-graphic" alt="Designed graphic" src="/api/design/graphic/${encodeURIComponent(c.source.assetId)}" style="opacity:${channel("transform.opacity", t.opacity ?? 1)};transform:translate(${channel("transform.x", t.x || 0) * ratio}px,${channel("transform.y", t.y || 0) * ratio}px) rotate(${t.rotation || 0}deg) scale(${t.scaleX ?? 1},${t.scaleY ?? 1})">`;
 }
@@ -292,7 +288,7 @@ function updateOverlay() {
   if (!p) return;
   const ratio = $("canvas").clientWidth / p.canvas.width;
   $("text-overlays").innerHTML =
-    mode === "source"
+    mode === "source" && !window.emeCompositor
       ? p.clips
           .filter(
             (c) =>
@@ -314,11 +310,12 @@ function updateOverlay() {
               ? designGraphic(c, ratio)
               : c.properties?.subject_safe?.previewId
                 ? `<img class="subject-title-overlay" alt="${escape(c.typography?.text || "")}" src="/api/title-glyph/${encodeURIComponent(c.properties.subject_safe.previewId)}" style="transform:translate(${(c.transform?.x || 0) * ratio}px,${(c.transform?.y || 0) * ratio}px)">`
-                : `<div class="text-overlay" style="font-size:${(c.typography?.fontSize || 48) * ratio}px;color:${/^#[0-9a-f]{6}$/i.test(c.typography?.color) ? c.typography.color : "#fff"};left:${50 + ((c.transform?.x || 0) / p.canvas.width) * 100}%;top:${50 + ((c.transform?.y || 0) / p.canvas.height) * 100}%;opacity:${c.transform?.opacity ?? 1};text-align:${["left", "right", "center"].includes(c.typography?.textAlign) ? c.typography.textAlign : "center"};background:${c.properties?.text_backing ? "#151515" : "transparent"}">${escape(c.typography?.text || "")}</div>`,
+                : `<div class="text-overlay" style="font-size:${(c.typography?.fontSize || 48) * ratio}px;color:${/^#[0-9a-f]{6}$/i.test(c.typography?.color) ? c.typography.color : "#fff"};left:${50 + (animationValue(c, "transform.x", c.transform?.x || 0) / p.canvas.width) * 100}%;top:${50 + (animationValue(c, "transform.y", c.transform?.y || 0) / p.canvas.height) * 100}%;opacity:${animationValue(c, "transform.opacity", c.transform?.opacity ?? 1)};text-align:${["left", "right", "center"].includes(c.typography?.textAlign) ? c.typography.textAlign : "center"};background:${c.properties?.text_backing ? "#151515" : "transparent"}">${escape(c.typography?.text || "")}</div>`,
           )
           .join("")
       : "";
-  const time = mode === "media" ? $("player").currentTime : cursor;
+  window.emeCompositor?.render();
+  const time = mode === "media" ? mediaPreview?.type==='image'?0:$("player").currentTime : cursor;
   $("timecode").textContent = window.emeEditor?.timecode(time) || clock(time);
   const duration =
     mode === "media"
@@ -327,9 +324,10 @@ function updateOverlay() {
         ? state.outputs.at(-1)?.qa?.duration_seconds ||
           seconds(p.timebase.durationTicks)
         : seconds(p.timebase.durationTicks);
-  $("duration-timecode").textContent =
+  $("duration-timecode").textContent = mode === "media" && mediaPreview?.type === "image" ? "STILL" :
     window.emeEditor?.timecode(duration) || clock(duration);
   if (mode !== "media") window.emeTimeline?.updatePlayhead(true);
+  if (mode === "source") window.emeInspector?.updatePlayhead();
 }
 function previewMedia(id) {
   mediaPreview = state.media.find((m) => m.id === id);
@@ -343,7 +341,7 @@ function previewMedia(id) {
 function applyVideoStyle(clip, media) {
   const player = $("player"),
     view = $("video-viewport"),
-    t = clip?.transform || {},
+    t = clip ? { ...clip.transform, x: animationValue(clip, "transform.x", clip.transform?.x ?? 0), y: animationValue(clip, "transform.y", clip.transform?.y ?? 0), opacity: animationValue(clip, "transform.opacity", clip.transform?.opacity ?? 1) } : {},
     crop = clip?.properties?.reframing?.crop_rect;
   if (crop && media) {
     player.style.width = (media.width / crop.width) * 100 + "%";
@@ -381,6 +379,7 @@ function seek(time) {
   if (!state) return;
   const player = $("player");
   if (mode === "media") {
+    if(mediaPreview?.type==='image'){updateOverlay();return;}
     player.currentTime = Math.max(
       0,
       Math.min(time, mediaPreview?.duration || 0),
@@ -441,6 +440,9 @@ function seek(time) {
 }
 function renderPreview() {
   if (!state) return;
+  const imagePreview=mode==='media'&&mediaPreview?.type==='image';
+  $('source-image').hidden=!imagePreview;$('play').disabled=imagePreview;
+  if(imagePreview){$('player').pause();$('player').onloadedmetadata=null;$('source-image').src='/api/media/'+mediaPreview.id;$('video-viewport').style.visibility='hidden';$('empty-canvas').hidden=true;$('viewer-name').textContent=mediaPreview.name;$('preview-status').textContent='Still image · oriented sRGB';for(const key of ['source','media','export'])$('view-'+key).classList.toggle('selected',key==='media');fitViewer();updateOverlay();return;}
   const video = state.project.clips.some((c) => c.type === "video");
   const visual = state.project.clips.some((c) =>
     ["video", "graphic", "text"].includes(c.type),
@@ -495,21 +497,23 @@ function renderExport() {
     $("render-banner").hidden = true;
     return;
   }
-  const key = JSON.stringify(r);
+  const elapsedSeconds = Math.max(0,Math.floor((Date.now()-Date.parse(r.startedAt||Date.now()))/1000));
+  const key = JSON.stringify({...r,elapsedSeconds:["RENDERING","CANCELLING"].includes(r.status)?elapsedSeconds:undefined});
   if (key === lastRender) return;
-  const wasRendering = lastRender && JSON.parse(lastRender).status === "RENDERING";
+  const wasRendering = lastRender && ["RENDERING","CANCELLING"].includes(JSON.parse(lastRender).status);
   lastRender = key;
   const box = $("render-banner");
   box.hidden = false;
   box.classList.toggle(
     "failed",
-    r.status === "FAILED" || r.status === "INTERRUPTED",
+    ["FAILED","INTERRUPTED","TIMED_OUT"].includes(r.status),
   );
-  if (r.status === "RENDERING")
-    box.innerHTML =
-      '<span class="spinner"></span> Rendering revision ' +
-      r.revision +
-      " · checking video and audio…";
+  if (["RENDERING","CANCELLING"].includes(r.status)) {
+    const phases={STARTING:'Preparing export',ACCEPTED:'Preparing export',PLANNING:'Checking the edit',READY_TO_EXECUTE:'Preparing renderer',EXECUTING:'Preparing renderer',RENDERING:'Rendering video and audio',VERIFYING:'Checking video, audio and integrity',PUBLISHING:'Publishing verified export',SUCCEEDED:'Finishing export'};
+    box.replaceChildren();
+    const label=document.createElement('span');label.textContent=(r.status==='CANCELLING'?'Stopping export':phases[r.phase]||'Rendering')+' · revision '+r.revision+' · '+Math.floor(elapsedSeconds/60)+':'+String(elapsedSeconds%60).padStart(2,'0');box.append(label);
+    if(r.status==='RENDERING'){const cancel=document.createElement('button');cancel.id='cancel-export';cancel.className='text-button';cancel.textContent='Cancel export';cancel.onclick=()=>action(()=>api('render/cancel',{id:r.id}));box.append(cancel);}
+  }
   else if (r.status === "SUCCEEDED") {
     const o = state.outputs.find((o) => o.id === r.id);
     box.innerHTML =
@@ -557,6 +561,10 @@ async function refresh() {
     $("agent-status").textContent = state.agentConnected
       ? "IDE agent connected"
       : "Local IDE agent · awaiting connection";
+    if (state.portraitJob?.status === "ANALYZING") {
+      const job = state.portraitJob;
+      $("agent-status").textContent = `Analyzing framing · ${job.totalFrames ? Math.round(100 * job.frames / job.totalFrames) + "%" : "starting"}`;
+    }
     document
       .querySelector(".connection-dot")
       .classList.toggle("online", state.agentConnected);
@@ -572,7 +580,7 @@ async function useDemo() {
   await action(async () => {
     toast("Preparing your sample footage…");
     const media = await api("demo", {});
-    await editorCommand("import", { mediaId: media.id });
+    await editorCommand("import", { mediaId: media.id, ...(media.type==='image'?{startTick:window.emeTimeline.quantize(cursor*120000)}:{}) });
     toast("Sample added. Undo is available.");
   });
 }
@@ -597,7 +605,7 @@ $("file-input").onchange = () =>
     );
     const media = await response.json();
     if (!response.ok) throw Error(media.error);
-    await editorCommand("import", { mediaId: media.id });
+    await editorCommand("import", { mediaId: media.id, ...(media.type==='image'?{startTick:window.emeTimeline.quantize(cursor*120000)}:{}) });
     $("file-input").value = "";
   });
 $("prompt-form").onsubmit = (e) => {
@@ -605,7 +613,9 @@ $("prompt-form").onsubmit = (e) => {
   action(async () => {
     const prompt = $("prompt").value;
     if (!prompt.trim()) return;
-    await api("request", { prompt, selection });
+    if (window.emeVoice?.isBusy()) return;
+    await api("request", { prompt, ...(window.emeVoice?.context() || window.emeVoiceHost.snapshot()) });
+    window.emeVoice?.reset();
     $("prompt").value = "";
     if (!state.agentConnected)
       toast("Request queued. Connect your IDE agent to prepare an edit.");
@@ -617,11 +627,22 @@ $("prompt").onkeydown = (e) => {
     $("prompt-form").requestSubmit();
   }
 };
-$("dictate").onclick = () => {
-  $("prompt").focus();
-  toast(
-    "Start Wispr Flow with its desktop dictation shortcut, then speak your request.",
-  );
+window.emeVoiceHost = {
+  snapshot: () => ({ selection, ...(window.emeTimeline?.requestSelection() || {selectedClipIds:selection?[selection]:[],resolvedClipIds:selection?[selection]:[],linkedEditing:true}), baseRevision: state?.project.revision,
+    playheadTick: Math.min(state?.project.timebase.durationTicks || 0, Math.max(0, Math.round(cursor * 120000))) }),
+  selectionLabel: () => {
+    const selected=window.emeTimeline?.requestSelection();
+    if(selected?.selectedClipIds.length>1)return `${selected.selectedClipIds.length} selected clips${selected.resolvedClipIds.length>selected.selectedClipIds.length?' + linked clips':''}`;
+    const clip = state?.project.clips.find(c => c.id === selection);
+    return clip ? (clip.typography?.text || clip.id) : "Whole timeline";
+  },
+  demoPrompt: (clipId) => {
+    const clip = state?.project.clips.find(c => c.id === clipId);
+    return clip?.type === "text" ? "Make this title smaller."
+      : clip ? "Shorten this clip by one second." : "Add a title for the first four seconds.";
+  },
+  pause: () => { window.emePlayback?.pause(); $("player").pause(); },
+  buttons,
 };
 $("undo").onclick = () => action(() => editorCommand("undo"));
 $("redo").onclick = () => action(() => editorCommand("redo"));
@@ -720,10 +741,26 @@ $("connect").onclick = async () => {
         ? "Checkout is not configured. This local demo is free to use."
         : "Hosted checkout is available. Payments are handled by Dodo.";
     $("billing-link").hidden = config.partner.dodo === "Not configured";
+    const integrations = await api("integrations/status");
+    const workflows = integrations.viasocket;
+    $("viasocket-status").textContent = workflows.error || (workflows.configured
+      ? `Webhook configured · Last delivery: ${workflows.lastDelivery?.status || "not tested"}.`
+      : "Ready to connect · Configure your viaSocket webhook URL on the server.");
+    $("viasocket-test").disabled = !workflows.configured;
     $("connect-dialog").showModal();
   } catch (e) {
     toast(e.message);
   }
+};
+$("viasocket-test").onclick = async () => {
+  $("viasocket-test").disabled = true;
+  try {
+    const result = await api("integrations/viasocket/test", {});
+    $("viasocket-status").textContent = result.status === "accepted"
+      ? "Test event accepted by viaSocket. Check your workflow run for its outcome."
+      : "Test event was not accepted. Check the webhook and try again.";
+  } catch (e) { $("viasocket-status").textContent = e.message; }
+  finally { $("viasocket-test").disabled = false; }
 };
 $("copy-config").onclick = async () => {
   try {
@@ -799,6 +836,8 @@ window.addEventListener("DOMContentLoaded", () => {
   };
   for (const el of document.querySelectorAll("[data-prompt]"))
     el.onclick = () => {
+      if (window.emeVoice?.isBusy()) return;
+      window.emeVoice?.reset();
       $("prompt").value = el.dataset.prompt;
       $("prompt").focus();
     };

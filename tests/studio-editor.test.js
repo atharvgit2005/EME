@@ -255,3 +255,20 @@ test("Direct track locks, mute and property edits use the validated engine and s
   assert.equal(disk.tracks.find(t => t.id === video.trackId).muted, true);
   assert.equal(f.server.state.proposal, null);
 });
+
+test('Manual keyframes commit through studio, remove cleanly, and undo restores exact animation', async t => {
+  const f = await setup(t), video=f.server.project().clips.find(c=>c.type==='video');
+  const command=extra=>{const p=f.server.project();return f.post('editor/command',{command:'edit',baseRevision:p.revision,edit:{baseRevision:p.revision,clipId:video.id,property:'transform.x',...extra}});};
+  for(const [offsetTick,value] of [[0,-20],[120000,20]]) {
+    const result=await command({action:'set_keyframe',offsetTick,value});
+    assert.equal(result.status,200,JSON.stringify(result.body));
+  }
+  const saved=structuredClone(f.server.project().animations);
+  assert.equal(saved[0].keyframes.length,2);
+  const removed=await command({action:'remove_animation'});
+  assert.equal(removed.status,200,JSON.stringify(removed.body));
+  assert.deepEqual(f.server.project().animations,[]);
+  const undone=await f.post('editor/command',{command:'undo',baseRevision:f.server.project().revision});
+  assert.equal(undone.status,200,JSON.stringify(undone.body));
+  assert.deepEqual(f.server.project().animations,saved);
+});

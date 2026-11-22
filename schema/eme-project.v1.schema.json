@@ -33,24 +33,52 @@
     },
     "canvas": {
       "type": "object",
-      "required": ["width", "height"],
+      "required": [
+        "width",
+        "height"
+      ],
       "properties": {
-        "width": { "type": "integer", "minimum": 1 },
-        "height": { "type": "integer", "minimum": 1 },
-        "aspectRatio": { "type": "string" },
-        "backgroundColor": { "type": "string", "default": "#000000" }
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "aspectRatio": {
+          "type": "string"
+        },
+        "backgroundColor": {
+          "type": "string",
+          "default": "#000000"
+        }
       }
     },
     "timebase": {
       "type": "object",
-      "required": ["fps", "ticksPerSecond", "durationTicks", "endpointConvention"],
+      "required": [
+        "fps",
+        "ticksPerSecond",
+        "durationTicks",
+        "endpointConvention"
+      ],
       "properties": {
         "fps": {
           "type": "object",
-          "required": ["numerator", "denominator"],
+          "required": [
+            "numerator",
+            "denominator"
+          ],
           "properties": {
-            "numerator": { "type": "integer", "minimum": 1 },
-            "denominator": { "type": "integer", "minimum": 1 }
+            "numerator": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "denominator": {
+              "type": "integer",
+              "minimum": 1
+            }
           }
         },
         "ticksPerSecond": {
@@ -65,7 +93,9 @@
         },
         "endpointConvention": {
           "type": "string",
-          "enum": ["half-open"],
+          "enum": [
+            "half-open"
+          ],
           "description": "Standard interval representation [start, end) where end is non-inclusive"
         }
       }
@@ -94,100 +124,290 @@
         "$ref": "#/$defs/animationTrack"
       },
       "default": []
+    },
+    "layerGroups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "clipIds"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "clipIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2,
+            "uniqueItems": true
+          },
+          "transform": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "scaleX": {
+                "type": "number"
+              },
+              "scaleY": {
+                "type": "number"
+              },
+              "rotation": {
+                "type": "number"
+              },
+              "opacity": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "default": []
     }
   },
   "$defs": {
     "asset": {
       "type": "object",
-      "required": ["id", "type", "src"],
+      "required": [
+        "id",
+        "type",
+        "src"
+      ],
       "properties": {
-        "id": { "type": "string" },
+        "id": {
+          "type": "string"
+        },
         "type": {
           "type": "string",
-          "enum": ["video", "audio", "image", "font", "overlay"]
+          "enum": [
+            "video",
+            "audio",
+            "image",
+            "font",
+            "overlay"
+          ]
         },
         "src": {
           "type": "string",
           "description": "Project-relative path to the media file"
         },
-        "sha256": { "type": "string" },
-        "metadata": { "type": "object" }
+        "sha256": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object"
+        }
       }
     },
     "track": {
       "type": "object",
-      "required": ["id", "name", "kind", "zIndex"],
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "zIndex"
+      ],
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
-        "kind": { "type": "string", "enum": ["visual", "audio"] },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "visual",
+            "audio"
+          ]
+        },
         "zIndex": {
           "type": "integer",
           "description": "Visual compositing stacking order. Higher index renders above lower index."
         },
-        "muted": { "type": "boolean", "default": false },
-        "locked": { "type": "boolean", "default": false }
+        "muted": {
+          "type": "boolean",
+          "default": false
+        },
+        "locked": {
+          "type": "boolean",
+          "default": false
+        }
       }
     },
     "clip": {
       "type": "object",
-      "required": ["id", "trackId", "type", "startTick", "durationTicks"],
+      "required": [
+        "id",
+        "trackId",
+        "type",
+        "startTick",
+        "durationTicks"
+      ],
       "properties": {
-        "id": { "type": "string" },
-        "trackId": { "type": "string" },
-        "type": { "type": "string", "enum": ["video", "text", "graphic", "audio"] },
-        "startTick": { "type": "integer", "minimum": 0 },
-        "durationTicks": { "type": "integer", "minimum": 1 },
+        "id": {
+          "type": "string"
+        },
+        "trackId": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "video",
+            "text",
+            "graphic",
+            "audio"
+          ]
+        },
+        "startTick": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "durationTicks": {
+          "type": "integer",
+          "minimum": 1
+        },
         "source": {
           "type": "object",
           "properties": {
-            "assetId": { "type": "string" },
-            "trimInTick": { "type": "integer", "minimum": 0, "default": 0 },
-            "trimOutTick": { "type": "integer", "minimum": 0 }
+            "assetId": {
+              "type": "string"
+            },
+            "trimInTick": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "trimOutTick": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         },
         "transform": {
           "type": "object",
           "properties": {
-            "x": { "type": "number", "default": 0 },
-            "y": { "type": "number", "default": 0 },
-            "scaleX": { "type": "number", "default": 1.0 },
-            "scaleY": { "type": "number", "default": 1.0 },
-            "rotation": { "type": "number", "default": 0 },
-            "opacity": { "type": "number", "minimum": 0, "maximum": 1, "default": 1.0 },
-            "anchorX": { "type": "number", "default": 0.5 },
-            "anchorY": { "type": "number", "default": 0.5 }
+            "x": {
+              "type": "number",
+              "default": 0
+            },
+            "y": {
+              "type": "number",
+              "default": 0
+            },
+            "scaleX": {
+              "type": "number",
+              "default": 1.0
+            },
+            "scaleY": {
+              "type": "number",
+              "default": 1.0
+            },
+            "rotation": {
+              "type": "number",
+              "default": 0
+            },
+            "opacity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "default": 1.0
+            },
+            "anchorX": {
+              "type": "number",
+              "default": 0.5
+            },
+            "anchorY": {
+              "type": "number",
+              "default": 0.5
+            }
           }
         },
         "typography": {
           "type": "object",
           "properties": {
-            "text": { "type": "string" },
-            "fontAssetId": { "type": "string" },
-            "fontSize": { "type": "number", "minimum": 1 },
-            "color": { "type": "string", "default": "#ffffff" },
-            "textAlign": { "type": "string", "enum": ["left", "center", "right"], "default": "center" },
-            "letterSpacing": { "type": "number", "default": 0 },
-            "lineHeight": { "type": "number", "default": 1.2 }
+            "text": {
+              "type": "string"
+            },
+            "fontAssetId": {
+              "type": "string"
+            },
+            "fontSize": {
+              "type": "number",
+              "minimum": 1
+            },
+            "color": {
+              "type": "string",
+              "default": "#ffffff"
+            },
+            "textAlign": {
+              "type": "string",
+              "enum": [
+                "left",
+                "center",
+                "right"
+              ],
+              "default": "center"
+            },
+            "letterSpacing": {
+              "type": "number",
+              "default": 0
+            },
+            "lineHeight": {
+              "type": "number",
+              "default": 1.2
+            }
           }
         },
         "effects": {
           "type": "array",
-          "items": { "$ref": "#/$defs/effect" },
+          "items": {
+            "$ref": "#/$defs/effect"
+          },
           "default": []
         },
         "audio": {
           "type": "object",
           "properties": {
-            "volume": { "type": "number", "minimum": 0, "maximum": 2, "default": 1.0 },
+            "volume": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2,
+              "default": 1.0
+            },
             "volumeEnvelope": {
               "type": "array",
               "items": {
                 "type": "object",
-                "required": ["offsetTick", "volume"],
+                "required": [
+                  "offsetTick",
+                  "volume"
+                ],
                 "properties": {
-                  "offsetTick": { "type": "integer", "minimum": 0 },
-                  "volume": { "type": "number", "minimum": 0, "maximum": 2 }
+                  "offsetTick": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "volume": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 2
+                  }
                 }
               }
             }
@@ -197,11 +417,21 @@
     },
     "effect": {
       "type": "object",
-      "required": ["type", "parameters"],
+      "required": [
+        "type",
+        "parameters"
+      ],
       "properties": {
         "type": {
           "type": "string",
-          "enum": ["blendMode", "invert", "contrast", "brightness", "blur", "transition"]
+          "enum": [
+            "blendMode",
+            "invert",
+            "contrast",
+            "brightness",
+            "blur",
+            "transition"
+          ]
         },
         "parameters": {
           "type": "object"
@@ -210,21 +440,46 @@
     },
     "animationTrack": {
       "type": "object",
-      "required": ["clipId", "property", "keyframes"],
+      "required": [
+        "clipId",
+        "property",
+        "keyframes"
+      ],
       "properties": {
-        "clipId": { "type": "string" },
-        "property": { "type": "string" },
+        "clipId": {
+          "type": "string"
+        },
+        "property": {
+          "type": "string"
+        },
         "keyframes": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["offsetTick", "value", "easing"],
+            "required": [
+              "offsetTick",
+              "value",
+              "easing"
+            ],
             "properties": {
-              "offsetTick": { "type": "integer", "minimum": 0 },
+              "offsetTick": {
+                "type": "integer",
+                "minimum": 0
+              },
               "value": {},
               "easing": {
                 "type": "string",
-                "enum": ["linear", "easeIn", "easeOut", "easeInOut", "power2.out", "power3.out", "spring"]
+                "pattern": "^(linear|hold|easeIn|easeOut|easeInOut|power2\\.out|power3\\.out|spring|cubic-bezier\\(\\s*[+\\-0-9.eE]+\\s*,\\s*[+\\-0-9.eE]+\\s*,\\s*[+\\-0-9.eE]+\\s*,\\s*[+\\-0-9.eE]+\\s*\\))$"
+              },
+              "easingDomain": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
               }
             }
           }

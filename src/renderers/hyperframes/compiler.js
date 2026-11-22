@@ -81,7 +81,7 @@ class HyperFramesCompiler {
       .sort((a, b) => {
         const zA = (trackMap.get(a.trackId) || {}).zIndex || 0;
         const zB = (trackMap.get(b.trackId) || {}).zIndex || 0;
-        return zA - zB;
+        return zA - zB || a.startTick - b.startTick;
       });
 
     const audioClips = (project.clips || []).filter(c => c.type === 'audio');
@@ -163,22 +163,27 @@ class HyperFramesCompiler {
         const assetId = (clip.source && clip.source.assetId) || clip.assetId;
         const assetRel = assetPathMap.get(assetId) || '';
         if (assetRel) {
-          innerContent = `<video src="${assetRel}" muted playsinline autoplay loop style="width:100%; height:100%; object-fit:cover;"></video>`;
+          const mediaStart = MediaTime.ticksToSeconds(clip.source?.trimInTick || 0);
+          innerContent = clip.type === 'video' ? `<video src="${assetRel}" data-start="${startSec}" data-duration="${durSec}" data-media-start="${mediaStart}" muted playsinline preload="auto" style="width:100%; height:100%; object-fit:cover;"></video>` : `<video src="${assetRel}" muted playsinline autoplay loop style="width:100%; height:100%; object-fit:cover;"></video>`;
         } else {
           styleRules.push(`background: #ffffff`);
         }
       }
 
-      clipElementsHtml.push(`
-        <div id="${clip.id}"
-             class="clip"
-             data-start="${startSec}"
-             data-duration="${durSec}"
-             data-track-index="${track.zIndex}"
-             style="${styleRules.join('; ')};">
-          ${innerContent}
-        </div>
-      `);
+      if (clip.type === 'video' && innerContent.startsWith('<video ')) {
+        // A timed video must be a direct timeline element, not nested inside a
+        // second timed wrapper (the extractor and runtime resolve those differently).
+        clipElementsHtml.push(innerContent.replace('<video ',
+          `<video id="${clip.id}" class="clip" data-track-index="${track.zIndex}" `)
+          .replace('style="width:100%; height:100%; object-fit:cover;"',
+            `style="${styleRules.join('; ')}; object-fit:cover;"`));
+      } else {
+        clipElementsHtml.push(`
+          <div id="${clip.id}" class="clip" data-start="${startSec}"
+               data-duration="${durSec}" data-track-index="${track.zIndex}"
+               style="${styleRules.join('; ')};">${innerContent}</div>
+        `);
+      }
     }
 
     // Audio elements
@@ -211,50 +216,34 @@ class HyperFramesCompiler {
     // Compile GSAP timeline animations
     const gsapTweens = [];
 
-    // Enforce clip timeline visibility boundaries (opacity 0 before start, 1 during duration, 0 after)
+    // Visibility owns lifetime; opacity belongs to the clip/animation. Mixing
+    // both through autoAlpha used to overwrite opacity and hide incoming fades.
     for (const clip of visualClips) {
+      // HyperFrames owns timed media visibility; do not fight its source scheduler.
+      if (clip.type === 'video') continue;
       const clipStartSec = MediaTime.ticksToSeconds(clip.startTick);
-      const clipDurSec = MediaTime.ticksToSeconds(clip.durationTicks);
-      const clipEndSec = clipStartSec + clipDurSec;
-
-      // Ensure clip is hidden before startSec if startSec > 0
-      if (clipStartSec > 0) {
-        gsapTweens.push(`
-          gsap.set("#${clip.id}", { autoAlpha: 0 });
-          tl.set("#${clip.id}", { autoAlpha: 1 }, ${clipStartSec});
-        `);
-      }
-      // Hide clip after duration
+      const clipEndSec = MediaTime.ticksToSeconds(clip.startTick + clip.durationTicks);
       gsapTweens.push(`
-        tl.set("#${clip.id}", { autoAlpha: 0 }, ${clipEndSec});
+        gsap.set("#${clip.id}", { visibility: "hidden" });
+        tl.set("#${clip.id}", { visibility: "visible" }, ${clipStartSec});
+        tl.set("#${clip.id}", { visibility: "hidden" }, ${clipEndSec});
       `);
     }
 
-    // Render visual transitions (e.g. cross_dissolve) between clips
+    // Incoming opaque video is above outgoing video on a higher track. Fade
+    // only its opacity: B*p + A*(1-p). Fading both normal-alpha layers would
+    // darken the midpoint to B*p + A*(1-p)^2. Capability checks constrain this
+    // path to actual overlaps with opaque full-frame coverage and source bounds.
     for (const clip of visualClips) {
       for (const effect of clip.effects || []) {
-        const tType = effect.parameters?.transitionType || (effect.type === 'transition' ? effect.parameters?.type : null);
-        if (tType === 'cross_dissolve') {
-          const durationTicks = effect.parameters?.durationTicks || 120000;
-          const durSec = MediaTime.ticksToSeconds(durationTicks);
-          const clipStartSec = MediaTime.ticksToSeconds(clip.startTick);
-          const clipDurSec = MediaTime.ticksToSeconds(clip.durationTicks);
-          const clipEndSec = clipStartSec + clipDurSec;
-          const inClipId = effect.parameters?.targetClipId;
-          const fadeStartSec = clipEndSec - durSec;
-
-          // Outgoing clip cross-fades out
-          gsapTweens.push(`
-            tl.to("#${clip.id}", { opacity: 0, duration: ${durSec}, ease: "power1.inOut" }, ${fadeStartSec});
-          `);
-
-          // Incoming clip cross-fades in simultaneously, blending both clips over transition handle
-          if (inClipId) {
-            gsapTweens.push(`
-              tl.fromTo("#${inClipId}", { opacity: 0 }, { opacity: 1, duration: ${durSec}, ease: "power1.inOut" }, ${fadeStartSec});
-            `);
-          }
-        }
+        if (effect.type !== 'transition') continue;
+        const { durationTicks, targetClipId } = effect.parameters;
+        const durSec = MediaTime.ticksToSeconds(durationTicks);
+        const fadeStartSec = MediaTime.ticksToSeconds(clip.startTick + clip.durationTicks - durationTicks);
+        gsapTweens.push(`
+          tl.fromTo("#${targetClipId}", { opacity: 0 },
+            { opacity: 1, duration: ${durSec}, ease: "none", immediateRender: false }, ${fadeStartSec});
+        `);
       }
     }
 

@@ -246,36 +246,7 @@ class SpeechDuckingCompiler {
    * @returns {Float32Array}
    */
   static generateSampleGainCurve(keyframes, totalSamples, sampleRate = 48000) {
-    const curve = new Float32Array(totalSamples);
-    if (!keyframes || keyframes.length === 0) {
-      curve.fill(1.0);
-      return curve;
-    }
-
-    // Map keyframes to sample domain
-    const sampleKfs = keyframes.map(kf => ({
-      sample: this.ticksToSamples(kf.offsetTick, sampleRate),
-      volume: kf.volume
-    }));
-
-    let curKfIdx = 0;
-    for (let s = 0; s < totalSamples; s++) {
-      while (curKfIdx < sampleKfs.length - 1 && sampleKfs[curKfIdx + 1].sample <= s) {
-        curKfIdx++;
-      }
-
-      const p0 = sampleKfs[curKfIdx];
-      const p1 = sampleKfs[curKfIdx + 1];
-
-      if (s < p0.sample || !p1 || p0.sample >= p1.sample) {
-        curve[s] = p0.volume;
-      } else {
-        const t = (s - p0.sample) / (p1.sample - p0.sample);
-        curve[s] = p0.volume + (p1.volume - p0.volume) * t;
-      }
-    }
-
-    return curve;
+    return require('../engine/audio-envelope').sampleCurve(keyframes || [],totalSamples,sampleRate);
   }
 }
 

@@ -3,16 +3,39 @@ const { OperationExecutor } = require("../engine/operations.js");
 const { digest } = require("../creative/execution-record.js");
 const TICKS = 120000;
 const ALLOWED = new Set([
+  "reframe_portrait",
   "add_asset",
   "add_track",
+  "remove_track",
+  "attach_color_grade",
+  "adjust_color_params",
+  "remove_color_grade",
   "insert_clip",
   "modify_clip",
   "trim_clip",
   "move_clip",
+  "move_clips",
+  "delete_clips",
+  "duplicate_clips",
   "split_clip",
+  "split_clips",
   "delete_clip",
   "apply_effect",
+  "set_clip_effect",
+  "remove_clip_effect",
   "animate_property",
+  "update_keyframe",
+  "remove_animation",
+  "set_layer_mask",
+  "remove_layer_mask",
+  "reorder_tracks",
+  "group_layers",
+  "ungroup_layers",
+  "set_group_transform",
+  "set_transition",
+  "create_overlap_transition",
+  "remove_transition",
+  "set_clip_fades",
   "set_audio_envelope",
   "set_track_state",
   "set_project_duration",
@@ -104,6 +127,20 @@ function crop(width, height, canvas) {
   };
 }
 function importOperations(project, media, options = {}) {
+  if(media.type==='image'){
+    const start=options.startTick??0,step=TICKS*project.timebase.fps.denominator/project.timebase.fps.numerator;
+    if(!Number.isSafeInteger(start)||start<0||start>=120*TICKS)throw error('Choose an image insertion time inside the two-minute sequence limit.');
+    if(!Number.isFinite(media.width)||!Number.isFinite(media.height)||media.width<=0||media.height<=0)throw error('Image dimensions are unavailable.');
+    const startFrame=Math.round(start/step),startTick=Math.round(startFrame*step),limit=options.extend?120*TICKS:Math.min(120*TICKS,project.timebase.durationTicks);
+    const endFrame=Math.min(startFrame+Math.round(5*TICKS/step),Math.floor(limit/step)),durationTicks=Math.round(endFrame*step)-startTick;
+    if(endFrame<=startFrame)throw error('Extend the sequence before adding this image.');
+    const ops=[],trackId='image-track-'+crypto.randomUUID().slice(0,8),fit=Math.min(project.canvas.width/media.width,project.canvas.height/media.height);
+    if(startTick+durationTicks>project.timebase.durationTicks)ops.push({type:'set_project_duration',params:{durationTicks:startTick+durationTicks}});
+    if(!project.assets.some(a=>a.id===media.id))ops.push({type:'add_asset',params:{id:media.id,type:'image',src:media.path,sha256:media.sha256,metadata:{dimensions:{width:media.width,height:media.height},...(media.colorNormalization?{colorNormalization:media.colorNormalization}:{})}}});
+    ops.push({type:'add_track',params:{id:trackId,name:'Image · '+media.name,kind:'visual',zIndex:Math.max(0,...project.tracks.filter(t=>t.kind==='visual').map(t=>t.zIndex+1))}});
+    ops.push({type:'insert_clip',params:{id:'image-'+crypto.randomUUID().slice(0,8),trackId,type:'graphic',startTick,durationTicks,source:{assetId:media.id},transform:{scaleX:media.width*fit/project.canvas.width,scaleY:media.height*fit/project.canvas.height}}});
+    return ops;
+  }
   const ops = [],
     add = (type, params) => ops.push({ type, params });
   const video = media.type === "video";
@@ -139,6 +176,9 @@ function importOperations(project, media, options = {}) {
       metadata: {
         duration: media.duration,
         dimensions: { width: media.width, height: media.height },
+        ...(media.portraitEvidence ? { portraitEvidence: media.portraitEvidence } : {}),
+        ...(media.portraitAnalysis ? { portraitAnalysis: media.portraitAnalysis } : {}),
+        ...(media.normalization ? { normalization: media.normalization } : {}),
       },
     });
   const start = options.startTick !== undefined ? options.startTick : video
@@ -206,6 +246,33 @@ function importOperations(project, media, options = {}) {
       audio: { volume: 1 },
     });
   }
+  // Apply the approved portrait preference on a NEW portrait timeline import,
+  // using the same executor as explicit edits. Existing clips are never reframed.
+  if (video && project.canvas.height > project.canvas.width) {
+    const ev = media.portraitEvidence;
+    let reason = media.portraitAnalysis?.reason || 'Body analysis is unavailable';
+    if (ev?.status === 'complete' && ev.defaultSubjectId) {
+      let candidate = project;
+      for (const op of ops) {
+        const result = OperationExecutor.execute(candidate, op);
+        if (!result.success) throw error(result.error);
+        candidate = result.project;
+      }
+      const portrait = { type: 'reframe_portrait', params: { clipId: id, decision: 'edit',
+        subjectId: ev.defaultSubjectId, sourceRange: { unit: 'keep' }, framing: 'balanced_tight', zoom: 1, fitProjectDuration: false } };
+      let result = OperationExecutor.execute(candidate, portrait);
+      if(!result.success && result.error==='PORTRAIT_NEEDS_MOTION_REFRAME'){
+        portrait.params.framing='balanced_tracking';result=OperationExecutor.execute(candidate,portrait);
+      }
+      if (result.success) {
+        add(portrait.type, portrait.params);
+        params.metadata = { ...params.metadata, portraitAutoFraming: { status: 'applied', subjectId: ev.defaultSubjectId } };
+        return ops;
+      }
+      reason = result.error;
+    }
+    params.metadata = { ...params.metadata, portraitAutoFraming: { status: 'needs_input', reason } };
+  }
   return ops;
 }
 function titleOperations(project, text, options = {}) {
@@ -253,6 +320,7 @@ function titleOperations(project, text, options = {}) {
   return ops;
 }
 module.exports = {
+  supportedOperationTypes: () => [...ALLOWED],
   operationPlan,
   importOperations,
   titleOperations,

@@ -19,7 +19,7 @@ test('all used validation keywords enforce meaningful negative boundaries',()=>{
  assert(v(Object.create({id:'inherited'}),{required:['id']}).length>0);
 });
 test('baseline check proves files exist and detects altered/missing temporary contracts',()=>{
- const b=require('../docs/remediation/baseline.json'),root=fs.mkdtempSync(path.join(os.tmpdir(),'eme-baseline-'));
+ const b=require('../scripts/contract-manifest.cjs').contractManifest(),root=fs.mkdtempSync(path.join(os.tmpdir(),'eme-baseline-'));
  for(const x of [...b.contracts,...b.fixtures]){const target=path.join(root,x.path);fs.mkdirSync(path.dirname(target),{recursive:true});fs.copyFileSync(path.join(__dirname,'..',x.path),target);assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(target)).digest('hex'),x.sha256);}
  const file=path.join(root,b.contracts[0].path),before=fs.readFileSync(file);fs.appendFileSync(file,'tamper');assert.notEqual(require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex'),b.contracts[0].sha256);fs.renameSync(file,file+'.preserved');assert.equal(fs.existsSync(file),false);assert(before.length>0);
 });

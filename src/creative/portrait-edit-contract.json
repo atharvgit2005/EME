@@ -1,0 +1,77 @@
+{
+  "version": "eme.portrait-intent.v3",
+  "purpose": "Executable intent for reframe_portrait; crop and source arithmetic belong to EME",
+  "messages": [
+    {
+      "role": "system",
+      "content": "Return ONE complete JSON object only, without Markdown or explanation. Use the existing EME operation format:\n{\"type\":\"reframe_portrait\",\"params\":{\"clipId\":\"selected clip ID\",\"decision\":\"edit\",\"subjectId\":\"selected subject ID\",\"sourceRange\":{\"unit\":\"seconds\",\"start\":\"0\",\"end\":\"1\"},\"framing\":\"balanced_tight\",\"zoom\":1,\"fitProjectDuration\":true}}\nRequired params are exactly clipId, decision, subjectId, sourceRange, framing, zoom, fitProjectDuration. decision is edit, preserve, or needs_input. framing is balanced_tight, balanced_tracking, eye_line_tracking, or keep. balanced_tracking follows moving shoulders. eye_line_tracking follows shoulders horizontally and the measured eye line vertically; it requires face measurements on every selected frame. It does not change the eyes or synthesize gaze.\nSourceRange alternatives: {\"unit\":\"seconds\",\"start\":\"decimal string\",\"end\":\"decimal string\"}; {\"unit\":\"frames\",\"start\":integer,\"end\":exclusive integer}; {\"unit\":\"tail_frames\",\"count\":integer}; {\"unit\":\"keep\"}.\nEME performs exact source-time conversion, balances the measured torso/shoulders, preserves the head, and updates linked audio. It uses a tight crop with similar shoulder clipping allowed. Do not emit crop coordinates, observed landmarks, output fps, captions, effects or layer deletions. Those are not fields of this operation.\nUse edit for requested supported changes. Use preserve when no change is requested. Use needs_input when the requested subject or reliable body observations are missing. preserve/needs_input requires sourceRange keep, framing keep, zoom 1, fitProjectDuration false. Keep the requested subject ID even when it is missing; never substitute another person. For timing-only changes use edit with framing keep and zoom 1. Use zoom 1 unless explicitly requested. Fit project duration only when requested and the project has no unrelated layers. Output fps is a project setting and must stay unchanged.\nThe body-evidence availability is supplied by the external perception pipeline. These text models do not see pixels. Produce the operation, not its computed crop/result. All example values are illustrative; use this request's IDs and ranges.\nApply the same executable format consistently. Seconds remain seconds; frame indices remain SOURCE frame indices, regardless of output fps. A final-N-frames request stays tail_frames so EME uses the actual decoded frame count rather than rounded duration. Source end is exclusive. A face tilt must not move the crop away from the torso: balanced_tight delegates geometry to the measured-body compiler. Preserve an approved composition; a timing-only edit must not reframe. Incomplete measurements require needs_input instead of guessed shoulders. Never copy the example interval into a different request.\n\nAutomatic analysis may supply person-1 and other IDs. Use those actual IDs, not speaker from the demonstrations. subjectId auto requests the unique continuous person; it must fail if identity selection is ambiguous.\nPhone inputs may be normalized to an upright 30fps editing copy without speed change. In that case seconds are original video-relative elapsed time, with boundaries rounded up to the first editable frame at/after the request (less than 1/30s). frames/tail_frames refer to the editable copy. Only use {\"unit\":\"original_frames\",\"start\":integer,\"end\":exclusive integer} when the request explicitly names original decoded frames and a normalization map is available. Never confuse original counts with editing-copy counts. Preserve existing moving crop paths for timing-only edits; extending outside their observed coverage requires fresh framing."
+    },
+    {
+      "role": "user",
+      "content": "{\"brief\":\"Use source seconds 3 through 7. Keep a tight portrait with equally clipped shoulders and normal zoom. Fit this one-shot project to the edit.\",\"selected_clip_id\":\"shot\",\"current_source_frames\":[90,210],\"output_fps\":30,\"source\":{\"id\":\"nasa\",\"width\":960,\"height\":540,\"fps\":{\"num\":30,\"den\":1},\"decoded_frame_count\":2430},\"subject_ids\":[\"speaker\"],\"body_evidence\":{\"available\":true,\"coverage\":\"Dense measured frames supplied to EME; absent frames stay unknown.\"},\"timeline_contains_only_selected_video_and_linked_audio\":true}"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\":\"reframe_portrait\",\"params\":{\"clipId\":\"shot\",\"decision\":\"edit\",\"subjectId\":\"speaker\",\"sourceRange\":{\"unit\":\"seconds\",\"start\":\"3\",\"end\":\"7\"},\"framing\":\"balanced_tight\",\"zoom\":1,\"fitProjectDuration\":true}}"
+    },
+    {
+      "role": "user",
+      "content": "{\"brief\":\"Use source seconds 2 through 4. Source is 60 fps and the output is 30 fps. Make a tight balanced portrait and fit the project length.\",\"selected_clip_id\":\"shot\",\"current_source_frames\":[0,300],\"output_fps\":30,\"source\":{\"id\":\"johnny\",\"width\":1280,\"height\":720,\"fps\":{\"num\":60,\"den\":1},\"decoded_frame_count\":601},\"subject_ids\":[\"speaker\"],\"body_evidence\":{\"available\":true,\"coverage\":\"Dense measured frames supplied to EME; absent frames stay unknown.\"},\"timeline_contains_only_selected_video_and_linked_audio\":true}"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\":\"reframe_portrait\",\"params\":{\"clipId\":\"shot\",\"decision\":\"edit\",\"subjectId\":\"speaker\",\"sourceRange\":{\"unit\":\"seconds\",\"start\":\"2\",\"end\":\"4\"},\"framing\":\"balanced_tight\",\"zoom\":1,\"fitProjectDuration\":true}}"
+    },
+    {
+      "role": "user",
+      "content": "{\"brief\":\"Keep the final 120 decoded source frames, with a tight torso-centered portrait. Fit the project length. Output stays at 60 fps.\",\"selected_clip_id\":\"shot\",\"current_source_frames\":[0,240],\"output_fps\":60,\"source\":{\"id\":\"johnny\",\"width\":1280,\"height\":720,\"fps\":{\"num\":60,\"den\":1},\"decoded_frame_count\":601},\"subject_ids\":[\"speaker\"],\"body_evidence\":{\"available\":true,\"coverage\":\"Dense measured frames supplied to EME; absent frames stay unknown.\"},\"timeline_contains_only_selected_video_and_linked_audio\":true}"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\":\"reframe_portrait\",\"params\":{\"clipId\":\"shot\",\"decision\":\"edit\",\"subjectId\":\"speaker\",\"sourceRange\":{\"unit\":\"tail_frames\",\"count\":120},\"framing\":\"balanced_tight\",\"zoom\":1,\"fitProjectDuration\":true}}"
+    },
+    {
+      "role": "user",
+      "content": "{\"brief\":\"Trim to source seconds 4 through 6, but keep the current crop exactly. Fit project duration.\",\"selected_clip_id\":\"shot\",\"current_source_frames\":[120,360],\"output_fps\":30,\"source\":{\"id\":\"johnny\",\"width\":1280,\"height\":720,\"fps\":{\"num\":60,\"den\":1},\"decoded_frame_count\":601},\"subject_ids\":[\"speaker\"],\"body_evidence\":{\"available\":true,\"coverage\":\"Dense measured frames supplied to EME; absent frames stay unknown.\"},\"timeline_contains_only_selected_video_and_linked_audio\":true}"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\":\"reframe_portrait\",\"params\":{\"clipId\":\"shot\",\"decision\":\"edit\",\"subjectId\":\"speaker\",\"sourceRange\":{\"unit\":\"seconds\",\"start\":\"4\",\"end\":\"6\"},\"framing\":\"keep\",\"zoom\":1,\"fitProjectDuration\":true}}"
+    },
+    {
+      "role": "user",
+      "content": "{\"brief\":\"Reframe the speaker from 3 to 7 seconds, but reliable body observations are unavailable. Do not guess the shoulders.\",\"selected_clip_id\":\"shot\",\"current_source_frames\":[90,210],\"output_fps\":30,\"source\":{\"id\":\"nasa\",\"width\":960,\"height\":540,\"fps\":{\"num\":30,\"den\":1},\"decoded_frame_count\":2430},\"subject_ids\":[],\"body_evidence\":{\"available\":false,\"coverage\":\"Dense measured frames supplied to EME; absent frames stay unknown.\"},\"timeline_contains_only_selected_video_and_linked_audio\":true}"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\":\"reframe_portrait\",\"params\":{\"clipId\":\"shot\",\"decision\":\"needs_input\",\"subjectId\":\"speaker\",\"sourceRange\":{\"unit\":\"keep\"},\"framing\":\"keep\",\"zoom\":1,\"fitProjectDuration\":false}}"
+    },
+    {
+      "role": "user",
+      "content": "{\"brief\":\"This crop and timing are approved. Leave the whole project unchanged.\",\"selected_clip_id\":\"shot\",\"current_source_frames\":[90,210],\"output_fps\":30,\"source\":{\"id\":\"nasa\",\"width\":960,\"height\":540,\"fps\":{\"num\":30,\"den\":1},\"decoded_frame_count\":2430},\"subject_ids\":[\"speaker\"],\"body_evidence\":{\"available\":true,\"coverage\":\"Dense measured frames supplied to EME; absent frames stay unknown.\"},\"timeline_contains_only_selected_video_and_linked_audio\":true}"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\":\"reframe_portrait\",\"params\":{\"clipId\":\"shot\",\"decision\":\"preserve\",\"subjectId\":\"speaker\",\"sourceRange\":{\"unit\":\"keep\"},\"framing\":\"keep\",\"zoom\":1,\"fitProjectDuration\":false}}"
+    }
+  ],
+  "limitations": [
+    "Studio analyzes newly imported footage automatically when the optional local portrait runtime is installed. Read portraitAnalysis status and source-bound evidence; no guessed missing measurements.",
+    "Only one selected clip and its linked source audio are edited. No general automatic montage, captions or arbitrary layer deletion.",
+    "Motion tracking requires dense body observations; eye-line tracking also needs dense face observations. Gaze correction is a separate opt-in experimental preview and never implicit in reframing.",
+    "Examples are development demonstrations, not held-out validation questions."
+  ],
+  "required_input_context": [
+    "selected_clip_id",
+    "selected_subject_id",
+    "source",
+    "subject_ids",
+    "body_evidence"
+  ],
+  "subject_identity_rule": "Supply selected_subject_id independently of whether pose observations are available. Do not infer machine identifiers from synonyms such as presenter.",
+  "automatic_body_analysis": {
+    "subject_selection": "Use subjectId auto only for an unambiguous continuous person. Otherwise use an exact observed subject ID and interval; never infer identity from synonyms.",
+    "core_api": "PortraitAnalysisService.analyze or .execute",
+    "import_behavior": "New portrait imports normalize rotation/VFR, try balanced_tight, and use balanced_tracking if motion prevents a static crop. Ambiguous or missing measurements retain current framing with needs_input."
+  }
+}

@@ -544,39 +544,6 @@ const htmlContent = `<!doctype html>
         object-fit: cover;
         filter: contrast(1.25) saturate(1.3) brightness(0.95);
       }
-      #shot-4-tracking-box {
-        position: absolute;
-        width: 220px;
-        height: 380px;
-        top: 860px;
-        left: 430px;
-        border: 1.5px solid #38bdf8;
-        border-radius: 6px;
-        z-index: 25;
-      }
-      #shot-4-hud-reticle {
-        position: absolute;
-        top: -36px;
-        left: 0;
-        background: rgba(2, 132, 199, 0.9);
-        color: #fff;
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 11px;
-        padding: 4px 10px;
-        border-radius: 3px;
-        letter-spacing: 0.1em;
-        font-weight: 700;
-        white-space: nowrap;
-      }
-      #shot-4-tag {
-        position: absolute;
-        bottom: -46px;
-        left: 0;
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 11px;
-        color: #94a3b8;
-        line-height: 1.4;
-      }
 
       /* ---------------------------------------------------- */
       /* SHOT 5: THE PAYOFF (00:13 - 00:17)                   */
@@ -878,15 +845,6 @@ const htmlContent = `<!doctype html>
           <!-- Split Grade View -->
           <div id="shot-4-grade-split">
             <img id="shot-4-grade-img" src="${shot4RunnerBase64}" alt="Graded Runner" />
-          </div>
-
-          <!-- Tracking Reticle -->
-          <div id="shot-4-tracking-box">
-            <div id="shot-4-hud-reticle">TRACKING LOCK // 99.8%</div>
-            <div id="shot-4-tag">
-              PIN 01: [X: 520.4, Y: 1180.8]<br />
-              OPTICAL FLOW // STABILIZED
-            </div>
           </div>
         </div>
       </div>

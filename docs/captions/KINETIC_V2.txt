@@ -1,0 +1,59 @@
+EME flat kinetic captions — development tool v2
+
+Purpose
+Compose flat, editable caption layers over a source-bound video. The supplied
+Instagram reference means 2.5D kinetic typography, not extruded letter geometry.
+This module is callable from EME/bin/eme-kinetic-captions.py. It is a development
+core tool; it is not wired into the production Studio UI or automatic tool router.
+
+Execution
+Use a Python environment with Pillow, NumPy and OpenCV and installed ffmpeg /
+ffprobe. The project contains source path + SHA-256, dimensions, frame rate,
+frame count, capabilities, immutable cues and optional complete matte directory.
+Pass --project project.json --plan plan.json --output NEW_DIRECTORY --fonts DIR.
+The font directory must contain InstrumentSerif-Italic.ttf,
+InstrumentSerif-Regular.ttf and ArchivoBlack-Regular.ttf.
+
+Contract
+eme.caption-plan.v2 has schema_version, project_id, decision, operations, reason.
+Only edit has operations. Each compose_cue operation selects an existing unique
+cue_id and provides a complete design. Copy and frame intervals stay in the
+project, not model outputs. Protected cues cannot be changed.
+
+Design fields
+  treatment: mixed_stack, arc, perspective
+  font_pair: sans_italic or serif_sans
+    sans_italic = italic serif setup plus bold sans emphasis
+    serif_sans = upright serif setup plus bold sans emphasis
+  font_px: 16..42 at source resolution; current validated output is 270x480
+  emphasis: unique zero-based whitespace-separated word indices
+  color, accent: #RRGGBB
+  center: normalized [x,y], each .08..88
+  width: normalized maximum layout width .4..88
+  tilt: -18..18 degrees
+  perspective: -.35..35; zero outside perspective treatment
+  motion: none, settle, drift, push
+  stagger_frames: integer 0..5
+  occlusion: boolean
+
+Arc glyphs follow a shallow circular baseline; they do not form a full orbit.
+Perspective is an authored planar deformation, not a measured camera solve.
+Motion is authored screen-space movement. The blur is an artistic focus blur,
+not a physical shutter simulation. Occlusion requires every source matte frame
+and its recorded hash. Speech cues stay in foreground without word stagger;
+phrase timestamps do not provide verified word onsets.
+
+Render evidence
+Outputs include editable project and plan JSON, the MP4, per-frame cue records,
+selected preview frames and validation.json. Checks cover source hash, dimensions,
+frame count, output PTS, full decoding, canvas clipping, total mask visibility
+and copied audio packet bytes. Technical pass does not mean aesthetic mastery.
+Review sampled and transitional frames and the actual clip before accepting it.
+
+Model experiment
+research/eme-caption-v25 contains the corrected reference curation, original
+source-grounded titles, before/after evidence, frozen caption-tool trial and
+monitor/review pages. Its 102 workflows span four recordings. The fresh requests
+use separate recordings previously seen only in v24 evaluation. Original EME
+benchmark and v23 inference artifacts are hash-checked and excluded from training.
+The caption adapter is separate from the existing general editing adapter.

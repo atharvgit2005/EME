@@ -107,95 +107,6 @@ const html = `<!doctype html>
         z-index: 8;
       }
 
-      /* Face Tracking Reticle HUD */
-      #face-tracker {
-        position: absolute;
-        width: 440px;
-        height: 520px;
-        top: 360px;
-        left: 320px;
-        border: 2px solid #06b6d4;
-        box-shadow: 0 0 20px rgba(6, 182, 212, 0.4), inset 0 0 15px rgba(6, 182, 212, 0.15);
-        border-radius: 12px;
-        pointer-events: none;
-        z-index: 15;
-        transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-      }
-
-      #face-tracker::before {
-        content: '';
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        width: 24px;
-        height: 24px;
-        transform: translate(-50%, -50%);
-        border: 1px solid #06b6d4;
-        border-radius: 50%;
-      }
-
-      #face-tracker .hud-tag {
-        position: absolute;
-        top: -30px;
-        left: 0;
-        background: #06b6d4;
-        color: #090d16;
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 13px;
-        font-weight: 800;
-        padding: 3px 10px;
-        border-radius: 4px;
-        letter-spacing: 0.08em;
-      }
-
-      #face-tracker .hud-coords {
-        position: absolute;
-        bottom: -28px;
-        right: 0;
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 12px;
-        color: #06b6d4;
-        background: rgba(9, 13, 22, 0.85);
-        padding: 3px 8px;
-        border-radius: 4px;
-      }
-
-      /* Editorial HUD Header & Footer */
-      .editorial-header {
-        position: absolute;
-        top: 60px;
-        left: 60px;
-        right: 60px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 14px;
-        font-weight: 700;
-        color: #090d16;
-        letter-spacing: 0.12em;
-        z-index: 50;
-      }
-
-      .telemetry-pill {
-        background: rgba(9, 13, 22, 0.9);
-        color: #06b6d4;
-        padding: 6px 14px;
-        border-radius: 9999px;
-        border: 1px solid rgba(6, 182, 212, 0.3);
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-
-      .rec-dot {
-        width: 10px;
-        height: 10px;
-        background: #dc2626;
-        border-radius: 50%;
-        box-shadow: 0 0 10px #dc2626;
-      }
-
       /* Shot 1 Typography: "SIX HOURS." */
       #shot1-group {
         position: absolute;
@@ -617,21 +528,6 @@ const html = `<!doctype html>
         <img id="video-frame-img" src="./frames/frame_0001.jpg" alt="Creator Frame" />
         <div class="rim-light-left"></div>
         <div class="rim-light-right"></div>
-      </div>
-
-      <!-- Face Tracking Reticle HUD -->
-      <div id="face-tracker">
-        <div class="hud-tag">REC ● 00:00:00 [TRACKING ACQUIRED]</div>
-        <div class="hud-coords">PIN: [X: 540.0, Y: 820.0]</div>
-      </div>
-
-      <!-- Editorial HUD Header -->
-      <div class="editorial-header">
-        <div class="telemetry-pill">
-          <span class="rec-dot"></span>
-          <span>LIVE WORKSTATION RECON</span>
-        </div>
-        <div style="font-family:'JetBrains Mono'; color:#06b6d4; font-weight:800;">EME V0.1 // 120k TICKS</div>
       </div>
 
       <!-- Shot 1 Group: SIX HOURS -->

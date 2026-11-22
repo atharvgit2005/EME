@@ -1,0 +1,26 @@
+const test=require('node:test'),assert=require('node:assert/strict'),{OperationExecutor:E}=require('../src/engine/operations'),Source=require('../src/engine/source-window');
+function project(metadata={duration:2}){return{id:'source-windows',schemaVersion:'1.0.0',revision:1,canvas:{width:320,height:180},timebase:{fps:{numerator:30,denominator:1},ticksPerSecond:120000,durationTicks:1200000,endpointConvention:'half-open'},assets:[{id:'source',type:'video',src:'source.mp4',metadata}],tracks:[{id:'v',name:'Visual',kind:'visual',zIndex:0}],clips:[{id:'a',type:'video',trackId:'v',startTick:0,durationTicks:120000,source:{assetId:'source',trimInTick:60000,trimOutTick:180000}}],animations:[]};}
+function failure(p,type,params,code){const before=structuredClone(p),r=E.execute(p,{type,params});assert.equal(r.success,false,r.error);assert.equal(r.errorCode,code);assert.strictEqual(r.project,p);assert.deepEqual(p,before);}
+test('slip and ripple source handles use canonical metadata duration, including exact endpoint',()=>{
+ for(const metadata of [{duration:2},{durationTicks:240000}]){const p=project(metadata),atEnd=E.execute(p,{type:'slip_clip',params:{clipId:'a',deltaTicks:60000}});assert.equal(atEnd.success,true,atEnd.error);assert.equal(atEnd.project.clips[0].source.trimOutTick,240000);failure(p,'slip_clip',{clipId:'a',deltaTicks:60001},'SLIP_OUT_OF_BOUNDS');failure(p,'ripple_trim',{clipId:'a',edge:'end',deltaTicks:60001},'SOURCE_RANGE_OUT_OF_BOUNDS');const full=E.execute(p,{type:'ripple_trim',params:{clipId:'a',edge:'end',deltaTicks:60000}});assert.equal(full.success,true,full.error);assert.equal(full.project.clips[0].source.trimOutTick,240000);}
+ const legacy=project({});legacy.assets[0].durationTicks=240000;assert.equal(E.execute(legacy,{type:'slip_clip',params:{clipId:'a',deltaTicks:60000}}).success,true);
+});
+test('unknown duration grants no invented source handles, while inward trims remain valid',()=>{
+ const p=project({});failure(p,'slip_clip',{clipId:'a',deltaTicks:1},'SLIP_OUT_OF_BOUNDS');failure(p,'slip_clip',{clipId:'a',deltaTicks:-1},'SLIP_OUT_OF_BOUNDS');failure(p,'ripple_trim',{clipId:'a',edge:'end',deltaTicks:1},'SOURCE_RANGE_OUT_OF_BOUNDS');const trimmed=E.execute(p,{type:'ripple_trim',params:{clipId:'a',edge:'end',deltaTicks:-4000}});assert.equal(trimmed.success,true,trimmed.error);assert.equal(trimmed.project.clips[0].source.trimOutTick,176000);
+});
+test('noninteger, negative and overflowed ranges fail atomically; malformed metadata cannot invent handles',()=>{
+ for(const deltaTicks of [0.5,'1',Infinity,NaN,Number.MAX_SAFE_INTEGER])failure(project(),'slip_clip',{clipId:'a',deltaTicks},Number.isSafeInteger(deltaTicks)?'SLIP_OUT_OF_BOUNDS':'INVALID_ARGUMENT');failure(project(),'slip_clip',{clipId:'a',deltaTicks:-60001},'SLIP_OUT_OF_BOUNDS');
+ for(const metadata of [{duration:'100'},{duration:-1},{duration:Infinity},{durationTicks:-1},{durationTicks:1.5},{durationTicks:Number.MAX_SAFE_INTEGER+1}])failure(project(metadata),'slip_clip',{clipId:'a',deltaTicks:1},'SOURCE_DURATION_INVALID');
+ assert.equal(Source.durationTicks({durationTicks:120000,metadata:{durationTicks:240000}}),240000);
+});
+test('direct trim validates final source interval and cannot extend duration past its source window',()=>{
+ const p=project();failure(p,'trim_clip',{clipId:'a',trimOutTick:240001},'SOURCE_RANGE_OUT_OF_BOUNDS');failure(p,'trim_clip',{clipId:'a',newDurationTicks:180000},'SOURCE_RANGE_OUT_OF_BOUNDS');failure(p,'trim_clip',{clipId:'a',trimInTick:60000.5},'SOURCE_RANGE_OUT_OF_BOUNDS');failure(p,'trim_clip',{clipId:'a',newDurationTicks:Number.MAX_SAFE_INTEGER},'SOURCE_RANGE_OUT_OF_BOUNDS');
+ const extended=E.execute(p,{type:'trim_clip',params:{clipId:'a',newDurationTicks:180000,trimOutTick:240000}});assert.equal(extended.success,true,extended.error);assert.equal(extended.project.clips[0].source.trimOutTick,240000);
+ const unknown=project({});failure(unknown,'trim_clip',{clipId:'a',newDurationTicks:180000,trimOutTick:240000},'SOURCE_RANGE_OUT_OF_BOUNDS');
+});
+test('slide failure after adjusting its first neighbour is atomic when the second source has no handle',()=>{
+ const p=project({duration:3});p.clips=[{...structuredClone(p.clips[0]),id:'prev',startTick:0,source:{assetId:'source',trimInTick:0,trimOutTick:120000}},{...structuredClone(p.clips[0]),id:'middle',startTick:120000},{...structuredClone(p.clips[0]),id:'next',startTick:240000,source:{assetId:'source',trimInTick:30000,trimOutTick:150000}}];failure(p,'slide_clip',{clipId:'middle',deltaTicks:-60000},'SOURCE_RANGE_OUT_OF_BOUNDS');
+});
+test('hash-bound decoded CFR frames provide duration evidence; mismatched hash and VFR do not invent handles',()=>{
+ const p=project({dimensions:{width:320,height:180},portraitEvidence:{sourceSha256:'a'.repeat(64),variableFrameRate:false,coordinateSpace:'source_pixels',width:320,height:180,frameCount:120,fps:{num:60,den:1}}});p.assets[0].sha256='a'.repeat(64);assert.equal(Source.durationTicks(p.assets[0]),240000);assert.equal(E.execute(p,{type:'slip_clip',params:{clipId:'a',deltaTicks:60000}}).success,true);p.assets[0].sha256='b'.repeat(64);failure(p,'slip_clip',{clipId:'a',deltaTicks:60000},'SLIP_OUT_OF_BOUNDS');p.assets[0].sha256='a'.repeat(64);p.assets[0].metadata.portraitEvidence.variableFrameRate=true;failure(p,'slip_clip',{clipId:'a',deltaTicks:60000},'SLIP_OUT_OF_BOUNDS');
+});

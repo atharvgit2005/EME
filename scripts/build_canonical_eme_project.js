@@ -5,10 +5,9 @@
  *
  * Implements:
  * 1. 120,000 ticks/sec deterministic timebase across 25.625 seconds (3,075,000 ticks)
- * 2. Visual tracks with proper zIndex ordering (Background, Conformed H.264 B-Roll Footage, Graphics, Typography, HUD Reticles)
+ * 2. Visual tracks with proper zIndex ordering (Background, Conformed H.264 B-Roll Footage, Graphics, Typography)
  * 3. Exact word-synchronized typography reveals based on Whisper audio analysis (master_word_timestamps.json)
- * 4. ff-tracking camera HUD mechanics (corner brackets, coordinate tags, lock pulses)
- * 5. Master audio track (motion-grounded procedural SFX + Inworld AI voiceover)
+ * 4. Master audio track (motion-grounded procedural SFX + Inworld AI voiceover)
  */
 
 const fs = require('fs');
@@ -165,14 +164,6 @@ const project = {
       locked: false
     },
     {
-      id: "track_hud_tracker",
-      name: "FF-Tracking HUD Brackets & Reticles",
-      kind: "visual",
-      zIndex: 35,
-      muted: false,
-      locked: false
-    },
-    {
       id: "track_master_audio",
       name: "Master Audio Soundtrack",
       kind: "audio",
@@ -260,28 +251,6 @@ project.clips.push({
     fontSize: 120,
     color: "#E61E2A",
     textAlign: "center"
-  }
-});
-
-project.clips.push({
-  id: "s1_hud_reticle",
-  trackId: "track_hud_tracker",
-  type: "text",
-  startTick: secToTicks(0.15),
-  durationTicks: secToTicks(1.33),
-  transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, opacity: 1 },
-  typography: {
-    text: `<div style='position:absolute; left:360px; top:420px; width:360px; height:460px; border:2px dashed rgba(255,0,85,0.7); box-shadow:inset 0 0 20px rgba(255,0,85,0.2);'>
-             <div style='position:absolute; top:-4px; left:-4px; width:24px; height:24px; border-top:4px solid #00F0FF; border-left:4px solid #00F0FF;'></div>
-             <div style='position:absolute; top:-4px; right:-4px; width:24px; height:24px; border-top:4px solid #00F0FF; border-right:4px solid #00F0FF;'></div>
-             <div style='position:absolute; bottom:-4px; left:-4px; width:24px; height:24px; border-bottom:4px solid #00F0FF; border-left:4px solid #00F0FF;'></div>
-             <div style='position:absolute; bottom:-4px; right:-4px; width:24px; height:24px; border-bottom:4px solid #00F0FF; border-right:4px solid #00F0FF;'></div>
-             <div style='position:absolute; top:-36px; left:0; font-family:\"JetBrains Mono\", monospace; font-size:22px; color:#00F0FF; background:rgba(10,10,14,0.85); padding:4px 12px; border-radius:4px;'>x: 528 y: 660 [LOCK: 1]</div>
-           </div>`,
-    fontAssetId: "font_mono",
-    fontSize: 22,
-    color: "#00F0FF",
-    textAlign: "left"
   }
 });
 
@@ -898,28 +867,6 @@ project.clips.push({
     fontSize: 170,
     color: "#E61E2A",
     textAlign: "center"
-  }
-});
-
-project.clips.push({
-  id: "s10_hud_reticle",
-  trackId: "track_hud_tracker",
-  type: "text",
-  startTick: secToTicks(23.20),
-  durationTicks: secToTicks(2.425),
-  transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, opacity: 1 },
-  typography: {
-    text: `<div style='position:absolute; left:180px; top:620px; width:720px; height:540px; border:2px dashed rgba(0,240,255,0.5);'>
-             <div style='position:absolute; top:-4px; left:-4px; width:28px; height:28px; border-top:4px solid #00F0FF; border-left:4px solid #00F0FF;'></div>
-             <div style='position:absolute; top:-4px; right:-4px; width:28px; height:28px; border-top:4px solid #00F0FF; border-right:4px solid #00F0FF;'></div>
-             <div style='position:absolute; bottom:-4px; left:-4px; width:28px; height:28px; border-bottom:4px solid #00F0FF; border-left:4px solid #00F0FF;'></div>
-             <div style='position:absolute; bottom:-4px; right:-4px; width:28px; height:28px; border-bottom:4px solid #00F0FF; border-right:4px solid #00F0FF;'></div>
-             <div style='position:absolute; top:-38px; left:0; font-family:\"JetBrains Mono\", monospace; font-size:24px; color:#00F0FF; background:rgba(10,10,14,0.85); padding:4px 14px;'>CTA LOCKED: \"SIMPLE\" // x: 540 y: 960</div>
-           </div>`,
-    fontAssetId: "font_mono",
-    fontSize: 24,
-    color: "#00F0FF",
-    textAlign: "left"
   }
 });
 

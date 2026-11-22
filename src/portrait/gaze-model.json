@@ -1,0 +1,19 @@
+{
+  "name": "WangWilly/gaze-correction-cam pretrained DeepWarp",
+  "upstream": "https://github.com/WangWilly/gaze-correction-cam",
+  "commit": "a94ec5979b634a7bc812a879a2ebe15ca7d4f6c1",
+  "url": "https://github.com/WangWilly/gaze-correction-cam/releases/download/v0.1.1/weights.zip",
+  "sha256": "07279dd9072f784e32c26e0c40bdf10270f98c6f3e9b3effc3254c4ce05fa76a",
+  "files": {
+    "R/R.index": "540e80dca8c58eba3adb7393a65c233242df2054f5ad86ee3919c1e8324fdf30",
+    "R/checkpoint": "36131dd914c67a9b77749a896c8bf7c40f9961ee3aa3a42afc09391c82c96895",
+    "R/R.data-00000-of-00001": "b978676480ecdb8c8134b8c033aa6ee959a40401b3d5492aa99003f9e37843c3",
+    "R/R.meta": "24729336521388e64590962f915dc298534f80e97b3c45279bc5381b12a3d7e8",
+    "L/L.data-00000-of-00001": "f3fc192fef20f56ff9ff39966c6b7fa650a7122df2e406daaa84fc7b8e426e2b",
+    "L/checkpoint": "32f97e7d7b43dd4f07e3d51e6bf360a6fbf2733b6b032e162fe4c1db996f820a",
+    "L/L.index": "02205855352657b1e4b036fa1abb79c16891fa036c7fe0b5504bb685c0cddb85",
+    "L/L.meta": "158c06689761275cee0c616e72d70c34608c1289d164b2d2b14e884ed6b888a5"
+  },
+  "license": "BSD-3-Clause; see gaze-LICENSE.txt",
+  "use": "Frozen inference only; experimental angular redirection, not calibrated gaze estimation."
+}

@@ -1,0 +1,45 @@
+EME cinematic captions v3 — development tool
+
+Two equally weighted branches: screen-space kinetic typography and text
+attached to a measured, selected surface. Both use flat editable word plates.
+No extrusion, automatic plane selection, foreground occlusion or camera solve
+is implied. Existing v2 code and frozen model evaluations remain unchanged.
+
+The project contains the approved copy, half-open cue frame interval, complete
+initial style, protected flag and source hash. The model receives an explicit
+word table (cue ID + stable word ID + text). A plan must be a complete JSON
+object, but its patch_style operation changes only the named style fields.
+set_attachment changes only screen/surface binding. It cannot alter text or
+timing, delete cues or invent tracking results. This improves representation;
+it is not evidence that an untested language model understands the request.
+
+Surface coordinates use a convex reference quad inside the measured reference
+region. EME projects the local caption through the per-frame homography. The
+selected tracker compares each frame directly to the reference, so no stale
+transform or chained motion is silently treated as a new observation. Texture,
+forward/backward flow (LK mode), RANSAC support and held-out correspondence
+agreement are diagnostics, not independent physical ground truth.
+
+lost_policy=reject requires every active cue frame to have a measured track.
+lost_policy=hide is an explicit alternative for title effects, never speech.
+It does not implement occlusion reconstruction. Unknown tracks, changed source
+hashes, changed geometry, missing frames, lost tracks and out-of-frame captions
+fail validation. Approved screen center is retained when a cue is attached,
+and becomes active again when the cue is detached.
+
+Execution (use a Python with OpenCV, Pillow and NumPy; ffmpeg on PATH):
+  python EME/bin/eme-attached-captions.py track --source VIDEO --quad JSON_QUAD
+    --reference-frame FRAME --id TRACK_ID --output TRACK_JSON
+  python EME/bin/eme-attached-captions.py render --project PROJECT_JSON
+    --plan PLAN_JSON --fonts FONT_DIRECTORY --output NEW_DIRECTORY
+
+validate checks only the JSON contract and resulting state; render additionally
+checks actual source/track binding, caption containment, all frame timestamps,
+full decode, unchanged source framing and audio packet preservation.
+
+Research v26 contains development demonstrations, not released training data.
+Its paired variants share recordings and are not independent samples. Before
+training: acquire longer reliable moving-object tracks, improve small-text
+readability, validate occlusions/cuts, vary copy/placement/fonts/colors, and run
+a fresh language-model development check. Do not reuse frozen benchmark cases
+as training targets. Do not promote a model from reference-render checks alone.

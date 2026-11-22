@@ -1,0 +1,39 @@
+Cinematic caption planner v3 — inference-only development integration
+
+Prompt/schema: src/captions/planner_request.py
+Runtime contract: src/captions/caption_regions.py
+Renderer: src/captions/region_caption.py
+CLI: bin/eme-relational-captions.py (dispatches v2/v3 by schema_version)
+
+The model generates the whole edit: title wording, font, size, color, anchor,
+screen region or object relation, spacing, timing and animation keyframes.
+The compiler does not read the brief to choose a region or relation.
+
+For a screen title the model chooses upper, middle or lower. EME places the
+text plate inside that third. For object attachment the model chooses above,
+below, left or right and an edge gap. EME calculates coordinates from current
+object bounds and the rendered text size. Fonts remain readable screen-space sizes.
+
+Keyframes use frames relative to the caption's start. The final keyframe state
+holds automatically until the exclusive end_frame; do not add source-time keys
+to describe that hold. This was a concrete cause of earlier invalid edits.
+
+Call build_messages(brief, context) to reproduce the tested request shape.
+For Transformers generation, pass decoding_constraint(tokenizer, context) as
+prefix_allowed_tokens_fn. It uses LM Format Enforcer 0.11.3. Mixed nullable enums
+are expressed as explicit anyOf null/string branches to avoid premature termination.
+Every schema permits all screen regions and object relations. Decoding is not
+conditioned on the correct answer or evaluation results. Call validate_response
+on the raw decoded output. Never strip prose, repair JSON or supply a fallback plan.
+
+Ordinary and constrained decoding must be reported separately. This integration
+improves tool use without training or modifying model weights. It does not prove
+that the model learned visual composition or can see raw video. Context currently
+includes descriptions and measured geometry. Failed tracks remain a separate limit.
+
+Dependencies: existing caption runtime plus jsonschema==4.26.0 and, for constrained
+model inference, lm-format-enforcer==0.11.3 and the pinned Transformers runtime.
+
+Scope: one font per title and basic keyed motion. Mixed-font, curved typography,
+complex reveals and cinematic taste are not validated by this placement work.
+Existing production routing is not switched automatically by adding these modules.

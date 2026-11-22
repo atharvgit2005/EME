@@ -153,6 +153,9 @@ class ProjectManager {
           errors.push(`Clip "${clip.id}" references non-existent trackId: "${clip.trackId}"`);
         }
 
+        const clipTrack=trackMap.get(clip.trackId);
+        if(clipTrack&&(clip.type==='audio')!==(clipTrack.kind==='audio'))errors.push(`Clip \"${clip.id}\" type does not match track kind`);
+
         // Verify asset exists if referenced
         if (clip.assetId && !assetMap.has(clip.assetId)) {
           errors.push(`Clip "${clip.id}" references non-existent assetId: "${clip.assetId}"`);
@@ -171,14 +174,7 @@ class ProjectManager {
 
         // Audio volume envelope bounds check
         if (clip.audio && Array.isArray(clip.audio.volumeEnvelope)) {
-          for (const kf of clip.audio.volumeEnvelope) {
-            if (kf.offsetTick < 0 || kf.offsetTick > clip.durationTicks) {
-              errors.push(`Audio keyframe on clip "${clip.id}" offsetTick ${kf.offsetTick} is outside clip bounds [0, ${clip.durationTicks}]`);
-            }
-            if (kf.volume < 0 || kf.volume > 2.0) {
-              errors.push(`Audio keyframe volume ${kf.volume} out of valid range [0, 2.0]`);
-            }
-          }
+          try{require('./audio-envelope').validate(clip.audio.volumeEnvelope,clip.durationTicks);}catch(e){errors.push(`Audio envelope on clip \"${clip.id}\": ${e.message}`);}
         }
 
         // Group clips by track for collision detection
@@ -219,6 +215,9 @@ class ProjectManager {
         }
       }
     }
+
+    try { require('./layer-groups.js').validateProject(project); } catch (error) { errors.push(error.message); }
+    try { require('./transitions.js').validateProject(project); } catch (error) { errors.push(error.message); }
 
     return {
       valid: errors.length === 0,
