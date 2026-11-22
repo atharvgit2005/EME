@@ -32,6 +32,7 @@ function toast(message) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => ($("toast").hidden = true), 6000);
 }
+window.toast = toast;
 async function api(route, body) {
   const response = await fetch("/api/" + route, {
     method: body === undefined ? "GET" : "POST",
@@ -45,6 +46,7 @@ async function api(route, body) {
   if (!response.ok) throw Error(data.error || "Request failed");
   return data;
 }
+window.api = api;
 async function action(fn) {
   if (working) return;
   window.emePlayback?.pause();
@@ -532,6 +534,7 @@ function renderExport() {
       r.message || "The previous export was interrupted. Export again.";
 }
 async function refresh() {
+  window.refresh = refresh;
   const request = ++refreshRequest;
   try {
     const next = await api("state");

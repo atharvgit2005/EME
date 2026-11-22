@@ -93,12 +93,14 @@ class StudioServer {
     this.port = port;
     this.root = path.resolve(root);
     this.approvals = path.join(this.root, "approvals");
+    this.projectsDir = path.join(this.root, "projects");
     this.projectPath = path.join(this.root, "project.json");
     this.statePath = path.join(this.root, "studio.json");
     this.designFeedback = new DesignFeedbackStore(
       path.join(this.root, "design-feedback"),
     );
     fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.projectsDir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(path.join(this.root, "media"), { recursive: true });
     this.csrf = crypto.randomBytes(32).toString("hex");
     this.agentToken = crypto.randomBytes(32).toString("hex");
@@ -144,6 +146,24 @@ class StudioServer {
       if (!result.success) throw Error(result.error);
       durableWrite(this.projectPath, result.project);
     }
+    try {
+      const activeProj = this.project();
+      if (activeProj?.id) {
+        const activeFile = path.join(this.projectsDir, `${activeProj.id}.json`);
+        if (!fs.existsSync(activeFile)) durableWrite(activeFile, activeProj);
+      }
+    } catch {}
+    try {
+      const canonicalDir = path.join(ROOT, "projects");
+      if (fs.existsSync(canonicalDir)) {
+        for (const file of fs.readdirSync(canonicalDir)) {
+          if (file.endsWith(".json")) {
+            const dest = path.join(this.projectsDir, file);
+            if (!fs.existsSync(dest)) fs.copyFileSync(path.join(canonicalDir, file), dest);
+          }
+        }
+      }
+    } catch {}
     if (["RENDERING", "CANCELLING"].includes(this.state.render?.status)) {
       const previous=this.state.render;
       this.state.render={...previous,status:'INTERRUPTED',finishedAt:new Date().toISOString(),message:'The previous render stopped. Your project is safe; export again.'};
@@ -182,6 +202,273 @@ class StudioServer {
   }
   save() {
     durableWrite(this.statePath, this.state);
+    try {
+      const p = this.project();
+      if (p?.id && this.projectsDir) {
+        durableWrite(path.join(this.projectsDir, `${p.id}.json`), p);
+      }
+    } catch {}
+  }
+  projectSummary(proj, isActive = false, filePath = "") {
+    let stat = null;
+    try {
+      if (filePath && fs.existsSync(filePath)) stat = fs.statSync(filePath);
+    } catch {}
+    const width = proj.canvas?.width || 960;
+    const height = proj.canvas?.height || 540;
+    const durationTicks = proj.timebase?.durationTicks || 0;
+    const fps = proj.timebase?.fps || { numerator: 30, denominator: 1 };
+    const fpsVal = typeof fps === "number" ? fps : Math.round((fps.numerator || 30) / (fps.denominator || 1));
+    let ar = proj.canvas?.aspectRatio;
+    if (!ar || ar === `${width}:${height}`) {
+      if (width === 1920 && height === 1080) ar = "16:9";
+      else if (width === 1080 && height === 1920) ar = "9:16";
+      else if (width === 1080 && height === 1080) ar = "1:1";
+      else if (width === 960 && height === 540) ar = "16:9";
+      else if (width === 3840 && height === 2160) ar = "16:9";
+      else ar = `${width}:${height}`;
+    }
+    return {
+      id: proj.id,
+      title: proj.title || "Untitled project",
+      active: isActive,
+      canvas: {
+        width,
+        height,
+        aspectRatio: ar,
+        backgroundColor: proj.canvas?.backgroundColor || "#121212",
+      },
+      timebase: {
+        fps,
+        fpsVal,
+        durationTicks,
+        durationSeconds: durationTicks / TICKS,
+      },
+      clipsCount: Array.isArray(proj.clips) ? proj.clips.length : 0,
+      tracksCount: Array.isArray(proj.tracks) ? proj.tracks.length : 0,
+      assetsCount: Array.isArray(proj.assets) ? proj.assets.length : 0,
+      revision: proj.revision || 0,
+      updatedAt: stat ? stat.mtime.toISOString() : new Date().toISOString(),
+      fileName: filePath ? path.basename(filePath) : `${proj.id}.json`,
+    };
+  }
+  listProjects() {
+    const list = [];
+    const activeProject = this.project();
+    const seenIds = new Set();
+    if (activeProject?.id) {
+      seenIds.add(activeProject.id);
+      list.push(this.projectSummary(activeProject, true, this.projectPath));
+    }
+    if (fs.existsSync(this.projectsDir)) {
+      const files = fs.readdirSync(this.projectsDir);
+      for (const file of files) {
+        if (!file.endsWith(".json")) continue;
+        const filePath = path.join(this.projectsDir, file);
+        try {
+          const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+          if (raw && typeof raw === "object" && raw.id) {
+            if (seenIds.has(raw.id)) continue;
+            seenIds.add(raw.id);
+            list.push(this.projectSummary(raw, false, filePath));
+          }
+        } catch {}
+      }
+    }
+    return {
+      projects: list,
+      activeId: activeProject?.id || null,
+    };
+  }
+  getProjectData(id) {
+    if (!id || id === this.project().id) return this.project();
+    let filePath = path.join(this.projectsDir, `${id}.json`);
+    if (!fs.existsSync(filePath)) {
+      const files = fs.readdirSync(this.projectsDir);
+      for (const f of files) {
+        if (!f.endsWith(".json")) continue;
+        const candidate = path.join(this.projectsDir, f);
+        try {
+          const content = JSON.parse(fs.readFileSync(candidate, "utf8"));
+          if (content.id === id) return content;
+        } catch {}
+      }
+      throw error("Project not found: " + id, 404);
+    }
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  }
+  createProject(params = {}) {
+    this.assertIdle();
+    const title = (typeof params.title === "string" && params.title.trim())
+      ? params.title.trim().slice(0, 100)
+      : "Untitled project";
+    const width = Number.isInteger(params.width) && params.width > 0 ? params.width : 1920;
+    const height = Number.isInteger(params.height) && params.height > 0 ? params.height : 1080;
+    let fps = { numerator: 30, denominator: 1 };
+    if (params.fps && typeof params.fps === "object" && params.fps.numerator) {
+      fps = { numerator: Number(params.fps.numerator) || 30, denominator: Number(params.fps.denominator) || 1 };
+    } else if (typeof params.fps === "number" && params.fps > 0) {
+      fps = { numerator: Math.round(params.fps), denominator: 1 };
+    }
+    const durationTicks = Number.isInteger(params.durationTicks) && params.durationTicks > 0
+      ? params.durationTicks
+      : (Number(params.durationSeconds) > 0 ? Math.round(Number(params.durationSeconds) * TICKS) : 12 * TICKS);
+    const id = "studio-" + crypto.randomUUID();
+    const result = E.execute(
+      {},
+      {
+        type: "create_project",
+        params: {
+          id,
+          title,
+          width,
+          height,
+          fps,
+          durationTicks,
+        },
+      },
+    );
+    if (!result.success) throw error(result.error);
+    if (params.backgroundColor) {
+      result.project.canvas.backgroundColor = String(params.backgroundColor);
+    }
+    const newFilePath = path.join(this.projectsDir, `${id}.json`);
+    durableWrite(newFilePath, result.project);
+    if (params.switchActive !== false) {
+      try {
+        const cur = this.project();
+        durableWrite(path.join(this.projectsDir, `${cur.id}.json`), cur);
+      } catch {}
+      durableWrite(this.projectPath, result.project);
+      this.state.undo = [];
+      this.state.redo = [];
+      this.state.proposal = null;
+      this.state.activeProjectId = id;
+      this.save();
+    }
+    return {
+      success: true,
+      project: this.projectSummary(result.project, params.switchActive !== false, newFilePath),
+      view: this.view(),
+    };
+  }
+  switchProject(projectId) {
+    this.assertIdle();
+    if (!projectId || typeof projectId !== "string") throw error("Valid project ID required");
+    const current = this.project();
+    if (current.id === projectId) {
+      return { success: true, project: current, view: this.view() };
+    }
+    durableWrite(path.join(this.projectsDir, `${current.id}.json`), current);
+    let targetPath = path.join(this.projectsDir, `${projectId}.json`);
+    if (!fs.existsSync(targetPath)) {
+      const files = fs.readdirSync(this.projectsDir);
+      let found = null;
+      for (const f of files) {
+        if (!f.endsWith(".json")) continue;
+        const candidate = path.join(this.projectsDir, f);
+        try {
+          const content = JSON.parse(fs.readFileSync(candidate, "utf8"));
+          if (content.id === projectId) {
+            found = candidate;
+            break;
+          }
+        } catch {}
+      }
+      if (!found) throw error("Project not found: " + projectId, 404);
+      targetPath = found;
+    }
+    let targetProject;
+    try {
+      targetProject = JSON.parse(fs.readFileSync(targetPath, "utf8"));
+    } catch {
+      throw error("Target project file is corrupted", 422);
+    }
+    durableWrite(this.projectPath, targetProject);
+    this.state.undo = [];
+    this.state.redo = [];
+    this.state.proposal = null;
+    this.state.activeProjectId = targetProject.id;
+    this.save();
+    return {
+      success: true,
+      project: targetProject,
+      view: this.view(),
+    };
+  }
+  duplicateProject(projectId, title) {
+    this.assertIdle();
+    const source = this.getProjectData(projectId);
+    const newId = "studio-" + crypto.randomUUID();
+    const cloned = JSON.parse(JSON.stringify(source));
+    cloned.id = newId;
+    cloned.title = (title && typeof title === "string" ? title.trim() : `${source.title || "Untitled"} (Copy)`).slice(0, 100);
+    cloned.revision = 0;
+    const newPath = path.join(this.projectsDir, `${newId}.json`);
+    durableWrite(newPath, cloned);
+    return {
+      success: true,
+      project: this.projectSummary(cloned, false, newPath),
+    };
+  }
+  deleteProject(projectId) {
+    this.assertIdle();
+    const files = fs.readdirSync(this.projectsDir).filter((f) => f.endsWith(".json"));
+    if (files.length <= 1) {
+      throw error("Cannot delete the only remaining project.", 400);
+    }
+    let filePath = path.join(this.projectsDir, `${projectId}.json`);
+    if (!fs.existsSync(filePath)) {
+      for (const f of files) {
+        const candidate = path.join(this.projectsDir, f);
+        try {
+          const content = JSON.parse(fs.readFileSync(candidate, "utf8"));
+          if (content.id === projectId) { filePath = candidate; break; }
+        } catch {}
+      }
+    }
+    if (!filePath || !fs.existsSync(filePath)) throw error("Project not found", 404);
+    const current = this.project();
+    const isCurrent = current.id === projectId;
+    fs.unlinkSync(filePath);
+    if (isCurrent) {
+      const remaining = fs.readdirSync(this.projectsDir).filter((f) => f.endsWith(".json"));
+      if (remaining.length > 0) {
+        const next = JSON.parse(fs.readFileSync(path.join(this.projectsDir, remaining[0]), "utf8"));
+        durableWrite(this.projectPath, next);
+        this.state.undo = [];
+        this.state.redo = [];
+        this.state.proposal = null;
+        this.state.activeProjectId = next.id;
+        this.save();
+      }
+    }
+    return {
+      success: true,
+      activeId: this.project().id,
+      view: this.view(),
+    };
+  }
+  importProject(data) {
+    this.assertIdle();
+    if (!data || typeof data !== "object") throw error("Invalid project data");
+    if (!data.canvas || !data.timebase) throw error("Invalid project structure: canvas and timebase required");
+    const id = "studio-" + crypto.randomUUID();
+    const imported = {
+      ...data,
+      id,
+      title: (data.title || "Imported Project").slice(0, 100),
+      revision: Number(data.revision) || 0,
+      tracks: Array.isArray(data.tracks) ? data.tracks : [],
+      clips: Array.isArray(data.clips) ? data.clips : [],
+      assets: Array.isArray(data.assets) ? data.assets : [],
+    };
+    const filePath = path.join(this.projectsDir, `${id}.json`);
+    durableWrite(filePath, imported);
+    return {
+      success: true,
+      project: this.projectSummary(imported, false, filePath),
+    };
   }
   message(role, text, extra = {}) {
     this.state.messages.push({
@@ -198,6 +485,7 @@ class StudioServer {
     return {
       ...state,
       project: this.project(),
+      activeProjectId: this.project().id,
       canUndo: undo.length > 0,
       canRedo: redo.length > 0,
       busy: this.busy,
@@ -213,6 +501,9 @@ class StudioServer {
       "Content-Type": "application/json",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Headers": "Content-Type, X-EME-Review, Authorization",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS, DELETE",
     });
     res.end(JSON.stringify(data));
   }
@@ -234,8 +525,17 @@ class StudioServer {
     return body;
   }
   browserAuth(req) {
+    const validOrigins = [
+      this.origin,
+      "http://localhost:" + this.port,
+      "http://127.0.0.1:" + this.port,
+      "tauri://localhost",
+      "http://tauri.localhost",
+      "https://tauri.localhost",
+    ];
+    const origin = req.headers.origin;
     if (
-      req.headers.origin !== this.origin ||
+      (origin && !validOrigins.includes(origin)) ||
       !safeCompare(req.headers["x-eme-review"], this.csrf)
     )
       throw error("Open Studio in this browser and retry.", 403);
@@ -1190,6 +1490,14 @@ class StudioServer {
         )
       )
         throw error("Invalid host", 403);
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Headers": "Content-Type, X-EME-Review, Authorization",
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS, DELETE",
+        });
+        return res.end();
+      }
       if (p.startsWith("/api/agent/")) {
         this.agentAuth(req);
         if (p === "/api/agent/design/memory" && req.method === "POST")
@@ -1611,6 +1919,35 @@ class StudioServer {
       }
       if (req.method === "POST" && p === "/api/render")
         return this.json(res, 202, await this.render());
+      if (req.method === "GET" && p === "/api/projects")
+        return this.json(res, 200, this.listProjects());
+      if (req.method === "POST" && p === "/api/projects/create")
+        return this.json(res, 201, this.createProject(await this.body(req)));
+      if (req.method === "POST" && p === "/api/projects/switch")
+        return this.json(res, 200, this.switchProject((await this.body(req)).projectId));
+      if (req.method === "POST" && p === "/api/projects/duplicate")
+        return this.json(
+          res,
+          200,
+          this.duplicateProject(
+            (await this.body(req)).projectId,
+            (await this.body(req)).title,
+          ),
+        );
+      if (req.method === "POST" && p === "/api/projects/delete")
+        return this.json(res, 200, this.deleteProject((await this.body(req)).projectId));
+      if (req.method === "POST" && p === "/api/projects/import")
+        return this.json(res, 201, this.importProject(await this.body(req, 10 * 1024 * 1024)));
+      if (req.method === "GET" && p.startsWith("/api/projects/download/")) {
+        const id = decodeURIComponent(p.slice("/api/projects/download/".length));
+        const proj = this.getProjectData(id);
+        const bytes = Buffer.from(JSON.stringify(proj, null, 2));
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Content-Disposition": `attachment; filename="${(proj.title || "project").replace(/[^a-zA-Z0-9_-]/g, "_")}.json"`,
+        });
+        return res.end(bytes);
+      }
       if (req.method === "GET" && p === "/api/project/download") {
         const bytes = Buffer.from(JSON.stringify(this.project(), null, 2));
         res.writeHead(200, {
@@ -1708,6 +2045,7 @@ class StudioServer {
         [
           "/",
           "/app.js",
+          "/projects.js",
           "/timeline.js",
           "/inspector.js",
           "/curve-controls.js",
@@ -1744,10 +2082,53 @@ class StudioServer {
                 : "text/css",
           "Cache-Control": "no-store",
           "Content-Security-Policy":
-            "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+            "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
           "X-Content-Type-Options": "nosniff",
         });
         return res.end(content);
+      }
+      if (p === "/app" || p === "/modern") {
+        const desktopDistIndex = path.resolve(ROOT, "../desktop/dist/index.html");
+        if (fs.existsSync(desktopDistIndex)) {
+          let html = fs.readFileSync(desktopDistIndex, "utf8");
+          html = html.replace(
+            "<head>",
+            `<head><meta name="eme-review" content="${this.csrf}">`,
+          );
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Content-Security-Policy":
+              "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+            "X-Content-Type-Options": "nosniff",
+          });
+          return res.end(Buffer.from(html));
+        }
+      }
+      if (p.startsWith("/assets/")) {
+        const assetPath = path.resolve(ROOT, "../desktop/dist", p.slice(1));
+        if (fs.existsSync(assetPath)) {
+          const content = fs.readFileSync(assetPath);
+          const ext = path.extname(assetPath).toLowerCase();
+          const contentType =
+            ext === ".js"
+              ? "text/javascript"
+              : ext === ".css"
+                ? "text/css"
+                : ext === ".jpg" || ext === ".jpeg"
+                  ? "image/jpeg"
+                  : ext === ".png"
+                    ? "image/png"
+                    : ext === ".svg"
+                      ? "image/svg+xml"
+                      : "application/octet-stream";
+          res.writeHead(200, {
+            "Content-Type": contentType,
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+          });
+          return res.end(content);
+        }
       }
       throw error("Not found", 404);
     } catch (e) {

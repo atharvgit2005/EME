@@ -78,50 +78,171 @@
           <circle cx="10" cy="10" r="6" />
           <path d="m15 15 6 6" />
         </symbol>
+        <symbol id="i-home" viewBox="0 0 24 24">
+          <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+          <path d="M9 22V12h6v10"/>
+        </symbol>
+        <symbol id="i-copy" viewBox="0 0 24 24">
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+        </symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="10"/>
+          <polyline points="12 6 12 12 16 14"/>
+        </symbol>
+        <symbol id="i-download" viewBox="0 0 24 24">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="7 10 12 15 17 10"/>
+          <line x1="12" y1="15" x2="12" y2="3"/>
+        </symbol>
       </defs>
     </svg>
     <header class="topbar">
-      <a class="wordmark" href="/" aria-label="Editing Mechanics Engine"
-        ><span class="brand-box" style="background:transparent;border:0;width:42px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="299 147 970 682" aria-hidden="true" width="42" height="32">
-
-  
-  <path fill="#E5FB5C" d="
-    M 540 179
-    C 418 211, 331 313, 331 435
-    C 331 558, 405 660, 523 696
-    L 523 451
-    L 779 797
-    L 1031 451
-    L 1031 696
-    C 1150 660, 1237 558, 1237 435
-    C 1237 313, 1150 211, 1029 179
-    L 779 523
-    Z"/>
-</svg>
-</span
-        ><span
-          >editing mechanics<span class="brand-sub"
-            >ENGINE / LOCAL WORKSPACE</span
-          ></span
-        ></a
-      >
+      <button id="nav-brand-home" class="wordmark brand-link" type="button" aria-label="Editing Mechanics Engine - Return to Projects">
+        <span class="brand-box" style="background:transparent;border:0;width:42px">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="299 147 970 682" aria-hidden="true" width="42" height="32">
+            <path fill="#E5FB5C" d="
+              M 540 179
+              C 418 211, 331 313, 331 435
+              C 331 558, 405 660, 523 696
+              L 523 451
+              L 779 797
+              L 1031 451
+              L 1031 696
+              C 1150 660, 1237 558, 1237 435
+              C 1237 313, 1150 211, 1029 179
+              L 779 523
+              Z"/>
+          </svg>
+        </span>
+        <span>editing mechanics<span class="brand-sub">ENGINE / LOCAL WORKSPACE</span></span>
+      </button>
       <div class="project-name">
-        <span class="project-dot"></span
-        ><span id="project-name">Untitled project</span
-        ><span class="local-label">Saved locally</span>
+        <span class="project-dot"></span>
+        <span id="project-name">Untitled project</span>
+        <button id="switch-project-btn" class="quiet text-button" type="button" title="View all projects in Home Screen" style="padding:2px 8px;font-size:10px;margin-left:6px;border-radius:4px;background:#242424;">Switch</button>
+        <span class="local-label">Saved locally</span>
       </div>
       <div class="top-actions">
+        <button id="nav-home-btn" class="quiet highlight-action" type="button" title="Projects Home Screen">
+          <svg class="icon"><use href="#i-grid" /></svg> All Projects
+        </button>
         <button id="history-button" class="quiet" title="Revision history">
-          ↶ History</button
-        ><button id="connect" class="quiet">
-          <span class="connection-dot"></span
-          ><span id="connection-label">Connect IDE</span></button
-        ><button id="export" class="primary">
+          ↶ History
+        </button>
+        <button id="connect" class="quiet">
+          <span class="connection-dot"></span>
+          <span id="connection-label">Connect IDE</span>
+        </button>
+        <button id="export" class="primary">
           <svg class="icon"><use href="#i-export" /></svg>Export
         </button>
       </div>
     </header>
-    <div class="workspace-bar">
+
+    <!-- MAIN HOME VIEW (ALL PROJECTS DASHBOARD) -->
+    <div id="home-view" class="home-view">
+      <div class="home-container">
+        <div class="home-hero">
+          <div class="home-hero-content">
+            <div class="home-badge"><span class="pulse-indicator"></span> EME 0.3.0 · LOCAL ENGINE</div>
+            <h1 class="home-title">Projects Studio</h1>
+            <p class="home-subtitle">High-precision deterministic timeline editing, Bézier masking, and motion graphics.</p>
+          </div>
+          <div class="home-hero-actions">
+            <button id="home-new-project-btn" class="primary" type="button">
+              <svg class="icon"><use href="#i-plus" /></svg> New Project
+            </button>
+            <button id="home-import-project-btn" class="quiet" type="button">
+              <svg class="icon"><use href="#i-download" style="transform:rotate(180deg)" /></svg> Import JSON
+            </button>
+            <button id="home-resume-btn" class="quiet resume-btn" type="button">
+              <svg class="icon"><use href="#i-play" /></svg> Resume Timeline ↗
+            </button>
+          </div>
+        </div>
+
+        <!-- Quick Start Canvas Presets -->
+        <section class="quick-presets-section" aria-label="Quick Start Presets">
+          <div class="section-label">QUICK START CANVAS</div>
+          <div class="preset-cards">
+            <button class="preset-card" type="button" data-preset="landscape" title="Standard YouTube / HD Landscape (16:9)">
+              <div class="preset-icon-box aspect-16-9">16:9</div>
+              <div class="preset-meta">
+                <strong>Landscape Video</strong>
+                <span>1920 × 1080 · 30 fps</span>
+              </div>
+            </button>
+            <button class="preset-card" type="button" data-preset="vertical" title="Social Reel / TikTok / Shorts (9:16)">
+              <div class="preset-icon-box aspect-9-16">9:16</div>
+              <div class="preset-meta">
+                <strong>Reel / Shorts</strong>
+                <span>1080 × 1920 · 30 fps</span>
+              </div>
+            </button>
+            <button class="preset-card" type="button" data-preset="square" title="Square Social Feed Post (1:1)">
+              <div class="preset-icon-box aspect-1-1">1:1</div>
+              <div class="preset-meta">
+                <strong>Square Social</strong>
+                <span>1080 × 1080 · 30 fps</span>
+              </div>
+            </button>
+            <button class="preset-card" type="button" data-preset="cinema" title="Ultra HD 4K Cinema Sequence">
+              <div class="preset-icon-box aspect-16-9">4K</div>
+              <div class="preset-meta">
+                <strong>Cinematic 4K</strong>
+                <span>3840 × 2160 · 24 fps</span>
+              </div>
+            </button>
+          </div>
+        </section>
+
+        <!-- Projects List & Filter Section -->
+        <section class="projects-section" aria-label="Projects List">
+          <div class="projects-toolbar">
+            <div class="toolbar-left">
+              <h2 class="section-title">Projects <span id="projects-total-count" class="count-badge">0</span></h2>
+              <div class="projects-filter-tabs" role="tablist">
+                <button class="filter-tab active" data-filter="all" type="button">All</button>
+                <button class="filter-tab" data-filter="active" type="button">Active</button>
+                <button class="filter-tab" data-filter="16:9" type="button">16:9 Landscape</button>
+                <button class="filter-tab" data-filter="9:16" type="button">9:16 Vertical</button>
+                <button class="filter-tab" data-filter="1:1" type="button">1:1 Square</button>
+              </div>
+            </div>
+            <div class="toolbar-right">
+              <div class="search-field home-search">
+                <svg class="icon"><use href="#i-search" /></svg>
+                <input id="projects-search-input" type="search" placeholder="Search projects by name..." aria-label="Search projects" />
+              </div>
+              <div class="view-mode-buttons">
+                <button id="projects-view-grid" class="icon-button selected" title="Grid View" type="button">
+                  <svg class="icon"><use href="#i-grid" /></svg>
+                </button>
+                <button id="projects-view-list" class="icon-button" title="List View" type="button">
+                  <svg class="icon"><use href="#i-list" /></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Projects Dynamic Grid -->
+          <div id="projects-grid" class="projects-grid"></div>
+
+          <!-- Empty Search State -->
+          <div id="projects-empty" class="projects-empty" hidden>
+            <div class="empty-symbol"><svg class="icon"><use href="#i-film" /></svg></div>
+            <h3>No matching projects</h3>
+            <p>Try a different search term or create a new project sequence.</p>
+            <button id="empty-create-btn" class="primary" type="button">+ New Project</button>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- TIMELINE EDITOR VIEW -->
+    <div id="editor-view" class="editor-view" hidden>
+      <div class="workspace-bar">
       <div class="workspace-label">
         <span class="workspace-dot"></span> EDIT WORKSPACE
       </div>
@@ -532,6 +653,7 @@
       <div id="render-banner" class="render-banner" hidden></div>
       <button id="project-download" class="text-button">Project JSON ↗</button>
     </footer>
+    </div> <!-- end editor-view -->
     <dialog id="shortcuts-dialog">
       <button class="dialog-close" data-close aria-label="Close">×</button
       ><span class="tiny-label">EDIT WORKSPACE</span>
@@ -1013,6 +1135,88 @@ MOVE</textarea
         >
       </details>
     </dialog>
+
+    <!-- NEW PROJECT DIALOG -->
+    <dialog id="new-project-dialog" class="project-modal">
+      <form id="new-project-form" method="dialog">
+        <div class="dialog-header">
+          <h2>Create New Project</h2>
+          <button type="button" class="icon-button dialog-close" data-close aria-label="Close">✕</button>
+        </div>
+        <div class="dialog-body">
+          <label class="form-row">
+            <span class="label-text">Project Title</span>
+            <input id="new-proj-title" type="text" value="New Sequence" required maxlength="100" />
+          </label>
+          <label class="form-row">
+            <span class="label-text">Format / Canvas Size</span>
+            <select id="new-proj-format">
+              <option value="1920x1080">Landscape 16:9 (1920 × 1080) · YouTube / Standard</option>
+              <option value="1080x1920">Vertical 9:16 (1080 × 1920) · Reel / TikTok / Shorts</option>
+              <option value="1080x1080">Square 1:1 (1080 × 1080) · Social Post</option>
+              <option value="3840x2160">Cinematic 4K 16:9 (3840 × 2160)</option>
+              <option value="960x540">Draft 16:9 (960 × 540) · Fast Testing</option>
+              <option value="custom">Custom Dimensions</option>
+            </select>
+          </label>
+          <div id="custom-dimensions-row" class="form-row-group" hidden>
+            <label class="form-sub-field">
+              <span class="label-text">Width (px)</span>
+              <input id="new-proj-width" type="number" min="320" max="7680" value="1920" />
+            </label>
+            <label class="form-sub-field">
+              <span class="label-text">Height (px)</span>
+              <input id="new-proj-height" type="number" min="240" max="4320" value="1080" />
+            </label>
+          </div>
+          <div class="form-row-group">
+            <label class="form-sub-field">
+              <span class="label-text">Frame Rate</span>
+              <select id="new-proj-fps">
+                <option value="30">30 fps (Standard)</option>
+                <option value="24">24 fps (Cinema)</option>
+                <option value="60">60 fps (Smooth)</option>
+              </select>
+            </label>
+            <label class="form-sub-field">
+              <span class="label-text">Initial Duration</span>
+              <select id="new-proj-duration">
+                <option value="10">10 seconds</option>
+                <option value="12">12 seconds (Default)</option>
+                <option value="15">15 seconds</option>
+                <option value="24">24 seconds</option>
+                <option value="30">30 seconds</option>
+                <option value="60">60 seconds</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" class="quiet" data-close>Cancel</button>
+          <button type="submit" class="primary">Create Project</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- DELETE PROJECT DIALOG -->
+    <dialog id="delete-project-dialog" class="project-modal">
+      <div class="dialog-header">
+        <h2>Delete Project?</h2>
+        <button type="button" class="icon-button dialog-close" data-close aria-label="Close">✕</button>
+      </div>
+      <div class="dialog-body">
+        <p>Are you sure you want to delete <strong id="delete-proj-name" style="color:var(--text)"></strong>?</p>
+        <p class="small muted" style="margin-top:6px;">This permanently removes the project timeline file from your workspace. Imported source media remains untouched.</p>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="quiet" data-close>Cancel</button>
+        <button id="confirm-delete-proj-btn" type="button" class="primary" style="background:#dc3545;border-color:#b02a37;color:#fff;">Delete Project</button>
+      </div>
+    </dialog>
+
+    <!-- HIDDEN PROJECT IMPORT INPUT -->
+    <input id="import-proj-file" type="file" accept=".json,application/json" hidden />
+
     <script src="/animation-curves.js"></script>
     <script src="/layer-mask.js"></script>
     <script src="/layer-groups.js"></script>
@@ -1020,6 +1224,7 @@ MOVE</textarea
     <script src="/audio-envelope.js"></script>
     <script src="/clip-selection.js"></script>
     <script src="/app.js"></script>
+    <script src="/projects.js"></script>
     <script src="/curve-controls.js"></script>
     <script src="/compositor.js"></script>
     <script src="/voice.js"></script>
