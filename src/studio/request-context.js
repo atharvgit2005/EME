@@ -26,7 +26,7 @@ function requestContext(body, project) {
   if (playheadTick !== null && (!Number.isSafeInteger(playheadTick) || playheadTick < 0 || playheadTick > project.timebase.durationTicks))
     fail("The request playhead is outside the timeline.");
   const inputSource = body.inputSource ?? "typed";
-  if (!["typed", "wispr", "voice-demo"].includes(inputSource)) fail("Unknown request input source.");
+  if (!["typed", "wispr", "voice-demo", "desktop-ui"].includes(inputSource)) fail("Unknown request input source.");
   return { selection, selectedClipIds: [...selectedClipIds], resolvedClipIds, linkedEditing, playheadTick, inputSource, revision: project.revision };
 }
 
