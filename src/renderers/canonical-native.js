@@ -327,7 +327,7 @@ class CanonicalNativeAdapter {
     }
     filters.push(`[${layer}]${SDRColor.FINAL_FILTER}[delivery]`);layer='delivery';
     const filterScript=path.join(stagingDir,'canonical-filter.txt');fs.writeFileSync(filterScript,filters.join(';'));
-    args.push('-/filter_complex',filterScript,'-map',`[${layer}]`);
+    args.push('-filter_complex_script',filterScript,'-map',`[${layer}]`);
     if (audioLabels.length) args.push('-map','[audio]','-c:a','aac','-b:a','192k','-ar','48000','-ac','2');
     args.push('-t',String(duration),'-r',rate,'-c:v','libx264','-preset','ultrafast','-crf','18','-pix_fmt','yuv420p',...SDRColor.OUTPUT_ARGS,'-movflags','+faststart',outputPath);
     run(EnvironmentResolver.resolveFfmpeg() || 'ffmpeg', args);
