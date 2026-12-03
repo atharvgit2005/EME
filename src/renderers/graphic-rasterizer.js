@@ -4,7 +4,7 @@ const {CurvedTypography}=require('../creative/curved-typography.js');
 const {computeFileSha256BoundedSync:hash}=require('../prompt-core/job-orchestrator.js');
 function resolveFont(clip,assets=new Map()) {
  if(clip.typography?.fontAssetId && !assets.has(clip.typography.fontAssetId))throw Error('ERR_FONT_ASSET_UNAVAILABLE');
- const font=clip.properties?.render_font?.path || (clip.typography?.fontAssetId && assets.get(clip.typography.fontAssetId)) || ['/System/Library/Fonts/Helvetica.ttc','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'].find(p=>fs.existsSync(p));
+ const font=clip.properties?.render_font?.path || (clip.typography?.fontAssetId && assets.get(clip.typography.fontAssetId)) || ['/System/Library/Fonts/Avenir Next.ttc','/System/Library/Fonts/HelveticaNeue.ttc','/System/Library/Fonts/Helvetica.ttc','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'].find(p=>fs.existsSync(p));
  if(!font)throw Error('ERR_FONT_UNAVAILABLE');
  const sha256=hash(font);if(clip.properties?.render_font?.sha256 && clip.properties.render_font.sha256!==sha256)throw Error('ERR_FONT_INTEGRITY_MISMATCH');return{path:font,sha256};
 }

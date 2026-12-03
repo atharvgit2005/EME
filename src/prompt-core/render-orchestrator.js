@@ -277,12 +277,16 @@ class RenderOrchestrator {
           HyperFramesRenderer.render(titleCompDir, titleMp4, { fps: 30 });
 
           const ffmpegBin = EnvironmentResolver.resolveFfmpeg() || 'ffmpeg';
+          const { hasVideoToolbox } = require('../renderers/video-encoder.js');
+          const vEnc = hasVideoToolbox()
+            ? ['-c:v', 'h264_videotoolbox', '-b:v', '8M', '-allow_sw', '1', '-pix_fmt', 'yuv420p']
+            : ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p'];
           spawnSync(ffmpegBin, [
             '-y',
             '-i', cleanFallback,
             '-i', titleMp4,
             '-filter_complex', `[1:v]colorkey=0x000000:0.1:0.1[title];[0:v][title]overlay=0:0:enable='between(t,${inSec},${outSec})'`,
-            '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+            ...vEnc,
             '-c:a', 'copy',
             outputPath
           ], { stdio: 'ignore' });
