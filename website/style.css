@@ -11,6 +11,11 @@
 /* Dark brand surfaces; artwork keeps its own ink and paper palette. */
 .logo{gap:11px;align-items:center;letter-spacing:0;flex-shrink:0}
 .logo img{width:48px;height:48px;object-fit:contain;display:block}
+.steps{grid-template-columns:repeat(4,1fr)}
+.download-row{display:flex;flex-wrap:wrap;gap:14px;margin-bottom:18px}
+.download-row .button{gap:20px}
+@media(max-width:1050px){.steps{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:760px){.steps{grid-template-columns:1fr}}
 .logo span{font-size:27px;font-weight:900;letter-spacing:-1.2px;transform:none;margin:0}
 .button{border-color:var(--border)}
 .button.small{background:#23291d;border-color:#79816c}
