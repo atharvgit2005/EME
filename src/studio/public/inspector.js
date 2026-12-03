@@ -209,7 +209,9 @@
       html += `<section class="inspector-section"><h4>Text</h4><label for="inspect-text" class="sr-only">Title text</label><textarea id="inspect-text" rows="3" maxlength="150" data-edit-control required>${escape(typo.text || "")}</textarea>
         ${numberField("inspect-font-size", "Font size", typo.fontSize ?? 64, { min: 12, max: 300, step: 1, unit: "px" })}
         <div class="field-row"><label for="inspect-color">Fill color</label><input id="inspect-color" type="color" value="${attribute(/^#[a-f0-9]{6}$/i.test(typo.color || "") ? typo.color : "#ffffff")}" data-edit-control></div>
-        <div class="field-row"><label for="inspect-align">Alignment</label><select id="inspect-align" data-edit-control>${["left", "center", "right"].map((align) => `<option value="${align}"${align === (typo.textAlign || "center") ? " selected" : ""}>${align[0].toUpperCase() + align.slice(1)}</option>`).join("")}</select></div></section>`;
+        <div class="field-row"><label for="inspect-align">Alignment</label><select id="inspect-align" data-edit-control>${["left", "center", "right"].map((align) => `<option value="${align}"${align === (typo.textAlign || "center") ? " selected" : ""}>${align[0].toUpperCase() + align.slice(1)}</option>`).join("")}</select></div>
+        <div class="field-row"><label>Template</label><span class="small muted">${escape(typo.template || "basic")}${typo.fontPreset ? ` · ${escape(typo.fontPreset)}` : ""}</span></div>
+        <p class="small muted">Curated Neon Pill / Kinetic templates, Font Packs &amp; VideoToolbox GPU export require <strong>EME Studio Desktop App</strong>.</p></section>`;
     }
     if (clip.type !== "audio")
       html += `<section class="inspector-section"><h4>Transform</h4>

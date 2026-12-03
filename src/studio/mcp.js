@@ -274,6 +274,115 @@ const definitions = [
       },
     },
   },
+  {
+    name: "eme_studio_get_state",
+    description:
+      "Read live EME Studio state including synced desktop project, clips, tracks, assets, queued requests, current review proposal, and active render progress.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "eme_studio_render_status",
+    description:
+      "Inspect current or most recent FFmpeg export job status, progress, phase, outputPath, sha256, and file size.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "eme_studio_apply_audio_fx",
+    description:
+      "Create a review proposal applying a voice cleanup preset (clean-voice, broadcast, cut-rumble, quiet-phrases, tame-boominess, soften-harshness) or custom audioFx chain to a clip. Cannot approve or auto-commit.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["requestId", "baseRevision", "clipId"],
+      properties: {
+        requestId: { type: "string" },
+        baseRevision: { type: "integer" },
+        clipId: { type: "string" },
+        preset: {
+          type: "string",
+          enum: [
+            "clean-voice",
+            "broadcast",
+            "cut-rumble",
+            "quiet-phrases",
+            "tame-boominess",
+            "soften-harshness",
+          ],
+        },
+        audioFx: { type: "array", items: { type: "object" } },
+        summary: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "eme_studio_detect_silences",
+    description:
+      "Analyze a clip audio stream using FFmpeg silencedetect to find dead air pauses and return word-padded keepSegments. Set propose=true with requestId and baseRevision to create a skip_silences review proposal.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["clipId"],
+      properties: {
+        clipId: { type: "string" },
+        thresholdDb: { type: "number", minimum: -70, maximum: -10 },
+        minSilenceSec: { type: "number", minimum: 0.1, maximum: 5 },
+        paddingSec: { type: "number", minimum: 0.04, maximum: 0.5 },
+        propose: { type: "boolean" },
+        requestId: { type: "string" },
+        baseRevision: { type: "integer" },
+        summary: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "eme_studio_generate_captions",
+    description:
+      "Transcribe all speaking persons across the entire timeline video and commit every word-timed caption block to the EME Editor timeline (without rendering).",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        template: { type: "string", enum: ["neon-pill-highlight", "kinetic-bold-pop", "editorial-step-card"] },
+        fontPreset: { type: "string", enum: ["display-bold", "editorial-sans", "tech-mono"] },
+        fontSize: { type: "integer", minimum: 24, maximum: 140 },
+        commit: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "eme_studio_propose_edit",
+    description:
+      "Propose exact timeline, transform, text, color, audio FX, or silence-trimming operations for a queued Studio request. Creates a review proposal only; user approval is required.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["requestId", "baseRevision", "summary", "operations"],
+      properties: {
+        requestId: { type: "string" },
+        baseRevision: { type: "integer" },
+        summary: { type: "string" },
+        operations: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["type", "params"],
+            properties: {
+              type: { type: "string" },
+              params: { type: "object" },
+            },
+          },
+        },
+      },
+    },
+  },
 ];
 class StudioMcpServer extends EmeMcpServer {
   static async handleToolCall(name, args = {}) {
@@ -297,35 +406,34 @@ class StudioMcpServer extends EmeMcpServer {
     const url = new URL(connection.url);
     if (url.protocol !== "http:" || url.hostname !== "127.0.0.1")
       throw Error("Studio must be a local loopback service.");
-    const route =
-      name === "eme_studio_get_design_memory"
-        ? "design/memory"
-        : name === "eme_studio_get_design_component"
-          ? "design/component"
-          : name === "eme_studio_revise_design"
-            ? "design/revise"
-            : name === "eme_studio_rank_designs"
-              ? "design/rank"
-              : name === "eme_studio_plan_design"
-                ? "design/plan"
-                : name === "eme_studio_propose_design"
-                  ? "design/propose"
-                  : name === "eme_studio_propose_title"
-                    ? "title"
-                    : name === "eme_studio_get_scene"
-                      ? "scene"
-                      : name === "eme_studio_get_inbox"
-                        ? "context"
-                        : name === "eme_studio_submit_plan"
-                          ? "plan"
-                          : "reply";
+    const routes = {
+      eme_studio_get_design_memory: "design/memory",
+      eme_studio_get_design_component: "design/component",
+      eme_studio_revise_design: "design/revise",
+      eme_studio_rank_designs: "design/rank",
+      eme_studio_plan_design: "design/plan",
+      eme_studio_propose_design: "design/propose",
+      eme_studio_propose_title: "title",
+      eme_studio_get_scene: "scene",
+      eme_studio_get_inbox: "context",
+      eme_studio_get_state: "state",
+      eme_studio_render_status: "render-status",
+      eme_studio_apply_audio_fx: "audio-fx",
+      eme_studio_detect_silences: "silences",
+      eme_studio_generate_captions: "captions",
+      eme_studio_submit_plan: "plan",
+      eme_studio_propose_edit: "plan",
+      eme_studio_reply: "reply",
+    };
+    const route = routes[name] || "reply";
+    const isGet = route === "context" || route === "state" || route === "render-status";
     const response = await fetch(new URL("/api/agent/" + route, url), {
-      method: route === "context" ? "GET" : "POST",
+      method: isGet ? "GET" : "POST",
       headers: {
         Authorization: "Bearer " + connection.token,
         "Content-Type": "application/json",
       },
-      body: route === "context" ? undefined : JSON.stringify(args),
+      body: isGet ? undefined : JSON.stringify(args),
       signal: AbortSignal.timeout(30000),
     });
     const result = await response.json();
