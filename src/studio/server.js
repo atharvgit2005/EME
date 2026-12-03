@@ -1,6 +1,7 @@
 const http = require("node:http"),
   fs = require("node:fs"),
   path = require("node:path"),
+  os = require("node:os"),
   crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { ViaSocketAdapter } = require("../integrations/viasocket/adapter.js");
@@ -34,6 +35,13 @@ const {
   error,
   TICKS,
 } = require("./plans.js");
+const {
+  planWithLocalModel,
+  checkLocalModelHealth,
+} = require("./local-planner.js");
+const {
+  analyzeVideoForPlanning,
+} = require("./temporal-planner.js");
 const ROOT = path.resolve(__dirname, "../.."),
   PUBLIC = path.join(__dirname, "public");
 function run(command, args) {
@@ -448,6 +456,771 @@ class StudioServer {
       project: this.projectSummary(imported, false, filePath),
     };
   }
+  syncDesktopProject(data) {
+    if (!data || typeof data !== "object" || !data.project || !data.doc) {
+      throw error("Invalid desktop sync payload.");
+    }
+    const { project: dp, doc, assets = [] } = data;
+    const TICKS_PER_SEC = TICKS || 120000;
+    const existing = this.project();
+    const width = Number(dp.w) > 0 ? Number(dp.w) : (existing.canvas?.width || 1920);
+    const height = Number(dp.h) > 0 ? Number(dp.h) : (existing.canvas?.height || 1080);
+    const fpsNum = Number(dp.fps) > 0 ? Math.round(Number(dp.fps)) : 30;
+    const durationSec = Math.max(1, Number(doc.duration) || Number(dp.duration) || 15);
+
+    const mappedAssets = [];
+    for (const a of Array.isArray(assets) ? assets : []) {
+      const localPath = typeof a.path === "string" && a.path && fs.existsSync(a.path) ? a.path : null;
+      let sha = a.sha256 || null;
+      if (localPath && !sha) {
+        try {
+          const stat = fs.statSync(localPath);
+          if (stat.size < 120 * 1024 * 1024) sha = fileHash(localPath);
+        } catch {}
+      }
+      if (localPath && !this.state.media.some((m) => m.id === a.id || m.path === localPath)) {
+        this.state.media.push({
+          id: a.id,
+          name: String(a.name || path.basename(localPath)).slice(0, 120),
+          path: localPath,
+          type: a.kind || "video",
+          width: a.w || width,
+          height: a.h || height,
+          duration: a.duration || durationSec,
+          hasAudio: a.kind !== "image",
+          sha256: sha,
+        });
+      }
+      mappedAssets.push({
+        id: a.id,
+        name: a.name,
+        type: a.kind || "video",
+        src: localPath || a.url || "",
+        durationTicks: Math.round((a.duration || durationSec) * TICKS_PER_SEC),
+        width: a.w || width,
+        height: a.h || height,
+        ...(sha ? { sha256: sha } : {}),
+      });
+    }
+
+    const mappedTracks = (Array.isArray(doc.tracks) ? doc.tracks : []).map((t, idx) => ({
+      id: t.id,
+      name: t.name || t.id,
+      kind: t.kind === "audio" ? "audio" : "visual",
+      locked: Boolean(t.locked),
+      muted: Boolean(t.muted || t.hidden),
+      zIndex: t.kind === "audio" ? idx : 100 - idx,
+    }));
+
+    const mappedClips = (Array.isArray(doc.clips) ? doc.clips : []).map((c) => {
+      const startTick = Math.max(0, Math.round((Number(c.start) || 0) * TICKS_PER_SEC));
+      const durationTicks = Math.max(1200, Math.round((Number(c.dur) || 1) * TICKS_PER_SEC));
+      const inTick = Math.max(0, Math.round((Number(c.srcIn) || 0) * TICKS_PER_SEC));
+      return {
+        id: c.id,
+        trackId: c.track,
+        type: c.kind === "title" ? "text" : c.kind === "audio" ? "audio" : c.kind === "image" ? "graphic" : "video",
+        name: c.name || c.id,
+        startTick,
+        durationTicks,
+        inTick,
+        source: c.asset ? { assetId: c.asset, inTick } : undefined,
+        transform: c.transform ? {
+          x: Number(c.transform.x) || 0,
+          y: Number(c.transform.y) || 0,
+          scale: (Number(c.transform.sx) || 100) / 100,
+          rotation: Number(c.transform.rot) || 0,
+          opacity: (Number(c.transform.opacity) ?? 100) / 100,
+        } : undefined,
+        ...(c.kind === "title" ? {
+          typography: {
+            text: c.text || "",
+            fontSize: Number(c.fontSize) || 52,
+            color: c.fill || "#F1F5F9",
+            textAlign: (c.align || "Center").toLowerCase(),
+          },
+        } : {}),
+        ...(c.volume != null ? { volume: Number(c.volume) } : {}),
+        ...(c.fadeIn != null ? { fadeIn: Number(c.fadeIn) } : {}),
+        ...(c.fadeOut != null ? { fadeOut: Number(c.fadeOut) } : {}),
+        ...(c.grade ? { colorGrade: c.grade } : {}),
+        ...(Array.isArray(c.audioFx) ? { audioFx: c.audioFx } : {}),
+        ...(c.audioPreset ? { audioPreset: c.audioPreset } : {}),
+      };
+    });
+
+    const synced = {
+      ...existing,
+      id: dp.id || existing.id,
+      title: String(dp.name || existing.title || "Untitled project").slice(0, 100),
+      revision: Math.max(Number(dp.rev) || 0, existing.revision || 0),
+      canvas: {
+        width,
+        height,
+        aspectRatio: width === height ? "1:1" : width > height ? "16:9" : "9:16",
+        backgroundColor: existing.canvas?.backgroundColor || "#121212",
+      },
+      timebase: {
+        fps: { numerator: fpsNum, denominator: 1 },
+        durationTicks: Math.round(durationSec * TICKS_PER_SEC),
+        ticksPerSecond: TICKS_PER_SEC,
+      },
+      tracks: mappedTracks,
+      clips: mappedClips,
+      assets: mappedAssets,
+    };
+
+    durableWrite(path.join(this.projectsDir, `${synced.id}.json`), synced);
+    durableWrite(this.projectPath, synced);
+    this.state.activeProjectId = synced.id;
+    this.state.desktopSynced = true;
+    this.save();
+    return { success: true, revision: synced.revision, clipsCount: mappedClips.length };
+  }
+  accountFile() {
+    return path.join(this.root, "account.json");
+  }
+  getAccount() {
+    try {
+      if (fs.existsSync(this.accountFile())) {
+        const parsed = JSON.parse(fs.readFileSync(this.accountFile(), "utf8"));
+        return {
+          connected: Boolean(parsed.connected),
+          name: parsed.name || "",
+          email: parsed.email || "",
+          workspace: parsed.workspace || "Local Workspace",
+          plan: parsed.plan || "Local Studio Pro",
+          linkedAt: parsed.linkedAt || null,
+        };
+      }
+    } catch {}
+    return {
+      connected: false,
+      name: "",
+      email: "",
+      workspace: "Local Workspace",
+      plan: "Local Studio Pro",
+      linkedAt: null,
+    };
+  }
+  saveAccount(body = {}) {
+    const name = String(body.name || "").trim();
+    const email = String(body.email || "").trim();
+    const workspace = String(body.workspace || "Local Workspace").trim() || "Local Workspace";
+    if (!name && !email) throw error("Enter your name or email to link your workspace account.");
+    const next = {
+      connected: true,
+      name: name || email.split("@")[0],
+      email,
+      workspace,
+      plan: "Local Studio Pro",
+      linkedAt: new Date().toISOString(),
+    };
+    durableWrite(this.accountFile(), next);
+    return next;
+  }
+  disconnectAccount() {
+    if (fs.existsSync(this.accountFile())) fs.rmSync(this.accountFile(), { force: true });
+    return this.getAccount();
+  }
+  ideClients() {
+    const home = os.homedir();
+    const mcpBin = path.join(ROOT, "bin/eme-studio-mcp.js");
+    const specs = [
+      { id: "antigravity", name: "Antigravity IDE", configPath: path.join(home, ".gemini/config/mcp_config.json") },
+      { id: "claude", name: "Claude Desktop", configPath: path.join(home, "Library/Application Support/Claude/claude_desktop_config.json") },
+      { id: "cursor", name: "Cursor", configPath: path.join(home, ".cursor/mcp.json") },
+    ];
+    return specs.map((s) => {
+      let linked = false;
+      let configuredCmd = "";
+      const detected = fs.existsSync(path.dirname(s.configPath)) || fs.existsSync(s.configPath);
+      try {
+        if (fs.existsSync(s.configPath)) {
+          const json = JSON.parse(fs.readFileSync(s.configPath, "utf8"));
+          const entry = json?.mcpServers?.eme;
+          if (entry && (String(entry.args?.[0] || "").includes("eme-studio-mcp.js") || String(entry.command || "").includes("eme"))) {
+            linked = true;
+            configuredCmd = `${entry.command || ""} ${(entry.args || []).join(" ")}`.trim();
+          }
+        }
+      } catch {}
+      return {
+        ...s,
+        detected,
+        linked,
+        configuredCmd,
+        expectedCommand: `${process.execPath} ${mcpBin}`,
+      };
+    });
+  }
+  configureIdeClient(clientId) {
+    const target = this.ideClients().find((c) => c.id === clientId);
+    if (!target) throw error("Unknown IDE client. Choose antigravity, claude, or cursor.");
+    let json = {};
+    try {
+      if (fs.existsSync(target.configPath)) {
+        json = JSON.parse(fs.readFileSync(target.configPath, "utf8"));
+      }
+    } catch {
+      json = {};
+    }
+    if (!json || typeof json !== "object") json = {};
+    if (!json.mcpServers || typeof json.mcpServers !== "object") json.mcpServers = {};
+    json.mcpServers.eme = {
+      command: process.execPath,
+      args: [path.join(ROOT, "bin/eme-studio-mcp.js")],
+    };
+    durableWrite(target.configPath, json);
+    this.state.agentSeen = new Date().toISOString();
+    this.save();
+    return { ok: true, client: this.ideClients().find((c) => c.id === clientId) };
+  }
+  isDesktopAppInstalled() {
+    if (process.platform === "darwin") {
+      return fs.existsSync("/Applications/EME Studio.app") || fs.existsSync(path.join(os.homedir(), "Applications/EME Studio.app"));
+    }
+    if (process.platform === "win32") {
+      return fs.existsSync(path.join(process.env.LOCALAPPDATA || "", "EME Studio", "EME Studio.exe")) || fs.existsSync("D:\\tools\\EME Studio\\EME Studio.exe");
+    }
+    return false;
+  }
+  autoConfigureDetectedIdes() {
+    if (!this.isDesktopAppInstalled()) return [];
+    const linked = [];
+    for (const c of this.ideClients()) {
+      if (c.detected && !c.linked) {
+        try {
+          this.configureIdeClient(c.id);
+          linked.push(c.id);
+        } catch {}
+      }
+    }
+    return linked;
+  }
+  async generateCaptionsForProject(body = {}) {
+    const project = this.project();
+    const videoClip = (project.clips || []).find((c) => c.type === "video");
+    const asset = videoClip
+      ? project.assets.find((a) => a.id === videoClip.source?.assetId) ||
+        this.state.media.find((m) => m.id === videoClip.source?.assetId)
+      : this.state.media.find((m) => m.type === "video");
+    const filePath = asset?.src || asset?.path;
+    if (!filePath || !fs.existsSync(filePath)) {
+      throw error("Import a video into the timeline before generating captions.", 400);
+    }
+
+    const outJson = path.join(this.root, `captions-${crypto.randomUUID()}.json`);
+    const venvPy = path.resolve(ROOT, "../research/.venv-model/bin/python");
+    const pyBin = fs.existsSync(venvPy) ? venvPy : "python3";
+    const scriptPath = path.join(__dirname, "../captions/transcribe_and_caption.py");
+
+    await run(pyBin, [scriptPath, filePath, outJson]);
+    const data = JSON.parse(fs.readFileSync(outJson, "utf8"));
+    try { fs.unlinkSync(outJson); } catch {}
+
+    const textTrack = (project.tracks || []).find((t) => t.id === "titles" || t.kind === "text")?.id || "titles";
+    const isDesktop = this.isDesktopAppInstalled() || Boolean(this.state.desktopSynced);
+    const template = isDesktop ? (body.template || "neon-pill-highlight") : "basic";
+    const fontPreset = isDesktop ? (body.fontPreset || "display-bold") : "default";
+    const fontSize = Math.max(24, Math.min(140, Number(body.fontSize) || 60));
+    const yOffset = Number.isFinite(Number(body.y)) ? Number(body.y) : 400;
+
+    const clean = (s) =>
+      String(s || "")
+        .replace(/\s+-/g, "-")
+        .replace(/\s+%/g, "%")
+        .replace(/\s+([.,!?])/g, "$1")
+        .trim();
+
+    const ops = [];
+    for (let i = 0; i < (data.captions || []).length; i++) {
+      const cap = data.captions[i];
+      const text = clean(cap.text);
+      if (!text) continue;
+      const startTick = Math.max(0, Math.round(Number(cap.start || 0) * TICKS));
+      const durationTicks = Math.max(Math.round(0.35 * TICKS), Math.round(Number(cap.dur || 0.8) * TICKS));
+      ops.push({
+        type: "insert_clip",
+        params: {
+          id: `cap-${i + 1}-${crypto.randomUUID().slice(0, 6)}`,
+          trackId: textTrack,
+          type: "text",
+          startTick,
+          durationTicks,
+          typography: {
+            text,
+            fontSize,
+            color: "#F8FAFC",
+            align: "center",
+            template,
+            fontPreset,
+          },
+          transform: { x: 0, y: yOffset, scale: 1, rotation: 0, opacity: 1 },
+        },
+      });
+    }
+
+    let committed = false;
+    if (ops.length > 0 && body.commit !== false) {
+      this.state.desktopSynced = true;
+      const proposal = this.pending(ops, {
+        summary: `Add ${ops.length} word-timed captions across all speakers (${template}).`,
+        source: "EME Caption Pipeline",
+      });
+      this.approve({ id: proposal.id, digest: proposal.digest });
+      committed = true;
+    }
+
+    return {
+      ok: true,
+      captionCount: ops.length,
+      committed,
+      stageOnly: true,
+      template,
+      fontPreset,
+      fullText: data.full_text || "",
+      captions: data.captions || [],
+      operations: ops,
+      project: this.project(),
+    };
+  }
+  async detectSilencesForClip(body = {}) {
+    const project = this.project();
+    const clip = project.clips.find((c) => c.id === body.clipId);
+    if (!clip) throw error("Clip not found", 404);
+    const asset = project.assets.find((a) => a.id === clip.source?.assetId) || this.state.media.find((m) => m.id === clip.source?.assetId);
+    const filePath = asset?.src || asset?.path;
+    if (!filePath || !fs.existsSync(filePath)) throw error("Clip source media file not found on disk", 404);
+
+    const thresholdDb = Number.isFinite(Number(body.thresholdDb)) ? Number(body.thresholdDb) : -36;
+    const minSilenceSec = Number.isFinite(Number(body.minSilenceSec)) ? Math.max(0.1, Number(body.minSilenceSec)) : 0.35;
+    const paddingSec = Number.isFinite(Number(body.paddingSec)) ? Math.max(0.04, Number(body.paddingSec)) : 0.14;
+    const clipSrcIn = ((clip.source?.inTick ?? clip.inTick ?? 0) / TICKS);
+    const clipDur = (clip.durationTicks || 0) / TICKS;
+    const clipEndSrc = clipSrcIn + (clipDur > 0 ? clipDur : 600);
+
+    const stderr = await new Promise((resolve, reject) => {
+      let errBuf = "";
+      const child = spawn("ffmpeg", [
+        "-hide_banner",
+        "-i", filePath,
+        "-ss", String(Math.max(0, clipSrcIn)),
+        ...(clipDur > 0 ? ["-t", String(clipDur)] : []),
+        "-vn",
+        "-af", `silencedetect=noise=${thresholdDb}dB:d=${minSilenceSec}`,
+        "-f", "null", "-",
+      ]);
+      child.stderr.on("data", (d) => { errBuf += String(d); });
+      child.on("error", reject);
+      child.on("close", (code) => code === 0 ? resolve(errBuf) : reject(error(`FFmpeg silencedetect failed: ${errBuf.slice(-240)}`, 422)));
+    });
+
+    const silences = [];
+    let curStart = null;
+    for (const line of String(stderr).split(/\r?\n/)) {
+      const mStart = line.match(/silence_start:\s*([0-9.]+)/);
+      if (mStart) curStart = Number(mStart[1]);
+      const mEnd = line.match(/silence_end:\s*([0-9.]+)/);
+      if (mEnd && curStart != null) {
+        const s = clipSrcIn + curStart;
+        const e = clipSrcIn + Number(mEnd[1]);
+        if (e - s >= minSilenceSec) silences.push({ start: s, end: e });
+        curStart = null;
+      }
+    }
+
+    const trimRegions = [];
+    for (const s of silences) {
+      const ts = s.start + paddingSec;
+      const te = s.end - paddingSec;
+      if (te - ts >= 0.08) trimRegions.push({ start: ts, end: te });
+    }
+
+    const cutSegments = [];
+    let cursor = clipSrcIn;
+    let outTimeline = (clip.startTick || 0) / TICKS;
+    let removedSec = 0;
+    for (const tr of trimRegions) {
+      if (tr.start - cursor >= 0.12) {
+        const segDur = +(tr.start - cursor).toFixed(3);
+        cutSegments.push({ start: +outTimeline.toFixed(3), dur: segDur, srcIn: +cursor.toFixed(3) });
+        outTimeline += segDur;
+      }
+      removedSec += Math.max(0, tr.end - tr.start);
+      cursor = tr.end;
+    }
+    if (clipEndSrc - cursor >= 0.12) {
+      const segDur = +(clipEndSrc - cursor).toFixed(3);
+      cutSegments.push({ start: +outTimeline.toFixed(3), dur: segDur, srcIn: +cursor.toFixed(3) });
+    }
+
+    const result = {
+      clipId: clip.id,
+      silenceCount: trimRegions.length,
+      timeSaved: +removedSec.toFixed(2),
+      cutSegments: cutSegments.length ? cutSegments : [{ start: +((clip.startTick || 0) / TICKS).toFixed(3), dur: +clipDur.toFixed(3), srcIn: +clipSrcIn.toFixed(3) }],
+    };
+
+    if (body.propose) {
+      const reqItem = this.state.requests.find((r) => r.id === body.requestId && r.status === "QUEUED");
+      if (!reqItem) throw error("Provide a valid queued requestId when propose=true.", 409);
+      if (body.baseRevision !== project.revision || reqItem.revision !== body.baseRevision)
+        throw error("Project changed. Read latest context first.", 409);
+      if (!result.silenceCount) throw error("No removable silences detected for this clip.", 422);
+      const proposal = this.pending(
+        [{ type: "skip_silences", params: result }],
+        {
+          summary: String(body.summary || `Remove ${result.silenceCount} silence(s) (${result.timeSaved}s dead air) with word-safe padding`).slice(0, 1800),
+          source: "IDE agent",
+          requestId: reqItem.id,
+        },
+      );
+      reqItem.status = "PROPOSED";
+      this.save();
+      return { ...result, proposal };
+    }
+
+    return result;
+  }
+  proposeAudioFx(body = {}) {
+    const PRESETS = {
+      "clean-voice": {
+        label: "Clean Voice",
+        nodes: [
+          { id: "hp-voice", type: "highpass", label: "High-pass 80Hz", enabled: true, params: { frequency: 80, q: 0.7 } },
+          { id: "pk-voice", type: "peaking", label: "Clarity +2.5dB", enabled: true, params: { frequency: 3000, q: 1.1, gain: 2.5 } },
+          { id: "cmp-voice", type: "compressor", label: "Leveler 3.5:1", enabled: true, params: { threshold: -22, ratio: 3.5, attack: 0.008, release: 0.16 } },
+          { id: "lim-voice", type: "limiter", label: "Safety Limiter", enabled: true, params: { threshold: -1.5 } },
+        ],
+      },
+      broadcast: {
+        label: "Broadcast",
+        nodes: [
+          { id: "hp-bcast", type: "highpass", label: "High-pass 90Hz", enabled: true, params: { frequency: 90, q: 0.7 } },
+          { id: "warm-bcast", type: "peaking", label: "Warmth +1.5dB", enabled: true, params: { frequency: 180, q: 1.0, gain: 1.5 } },
+          { id: "pres-bcast", type: "peaking", label: "Presence +2dB", enabled: true, params: { frequency: 3500, q: 1.2, gain: 2.0 } },
+          { id: "cmp-bcast", type: "compressor", label: "Broadcast Comp", enabled: true, params: { threshold: -20, ratio: 4.0, attack: 0.005, release: 0.14 } },
+          { id: "lim-bcast", type: "limiter", label: "Peak Limiter", enabled: true, params: { threshold: -1.0 } },
+        ],
+      },
+      "cut-rumble": {
+        label: "Cut Rumble",
+        nodes: [{ id: "hp-rumble", type: "highpass", label: "Cut Rumble", enabled: true, params: { frequency: 95, q: 0.75 } }],
+      },
+      "quiet-phrases": {
+        label: "Quiet Phrases",
+        nodes: [{ id: "gate-phrases", type: "gate", label: "Noise Gate", enabled: true, params: { threshold: -40, release: 0.12 } }],
+      },
+      "tame-boominess": {
+        label: "Tame Boominess",
+        nodes: [{ id: "pk-boom", type: "peaking", label: "Cut 200Hz", enabled: true, params: { frequency: 200, q: 1.4, gain: -4.0 } }],
+      },
+      "soften-harshness": {
+        label: "Soften Harshness",
+        nodes: [{ id: "pk-harsh", type: "peaking", label: "De-harsh 3.2k", enabled: true, params: { frequency: 3200, q: 1.8, gain: -3.0 } }],
+      },
+    };
+    const project = this.project();
+    const request = this.state.requests.find((r) => r.id === body.requestId && r.status === "QUEUED");
+    if (!request) throw error("Request is no longer queued.", 409);
+    if (body.baseRevision !== project.revision || request.revision !== body.baseRevision)
+      throw error("Project changed. Read latest context first.", 409);
+    const clip = project.clips.find((c) => c.id === body.clipId);
+    if (!clip) throw error("Clip not found", 404);
+    const spec = body.preset ? PRESETS[body.preset] : null;
+    const nodes = Array.isArray(body.audioFx) && body.audioFx.length ? body.audioFx : spec?.nodes;
+    if (!nodes?.length) throw error("Provide a valid preset name or audioFx array.");
+    const label = spec?.label || body.preset || "Custom FX";
+    const proposal = this.pending(
+      [{ type: "set_audio_fx", params: { clipId: clip.id, preset: label, nodes } }],
+      {
+        summary: String(body.summary || `Apply ${label} noise cleanup & DSP FX to ${clip.name || clip.id}`).slice(0, 1800),
+        source: "IDE agent",
+        requestId: request.id,
+      },
+    );
+    request.status = "PROPOSED";
+    this.save();
+    return proposal;
+  }
+  async renderDesktop(body = {}) {
+    this.assertIdle();
+    if (body.project && body.doc) {
+      this.syncDesktopProject({ project: body.project, doc: body.doc, assets: body.assets || [] });
+    }
+    const proj = this.project();
+    const doc = body.doc || {};
+    const assets = Array.isArray(body.assets) ? body.assets : [];
+    const codecLabel = String(body.codec || "H.264 · MP4");
+    const isMov = /MOV|ProRes/i.test(codecLabel);
+    const isWebm = /WebM/i.test(codecLabel);
+    const isHevc = /HEVC/i.test(codecLabel);
+    const ext = isMov ? "mov" : isWebm ? "webm" : "mp4";
+
+    const id = "export-" + crypto.randomUUID();
+    const dir = path.join(this.root, "exports", id);
+    fs.mkdirSync(dir, { recursive: true });
+    const outPath = path.join(dir, `EME-export.${ext}`);
+
+    const width = proj.canvas?.width || 1920;
+    const height = proj.canvas?.height || 1080;
+    const fps = proj.timebase?.fps?.numerator || 30;
+    const durationSec = Math.max(1, (proj.timebase?.durationTicks || 15 * TICKS) / TICKS);
+
+    const resolveAssetFile = (assetId) => {
+      if (!assetId) return null;
+      const fromBody = assets.find((a) => a.id === assetId);
+      if (fromBody?.path && fs.existsSync(fromBody.path)) return fromBody.path;
+      const fromMedia = this.state.media.find((m) => m.id === assetId);
+      if (fromMedia?.path && fs.existsSync(fromMedia.path)) return fromMedia.path;
+      return null;
+    };
+
+    const clips = Array.isArray(doc.clips) ? doc.clips : [];
+    const visualClips = clips
+      .filter((c) => (c.kind === "video" || c.kind === "image") && resolveAssetFile(c.asset))
+      .sort((a, b) => (Number(a.start) || 0) - (Number(b.start) || 0));
+    const audioClips = clips
+      .filter((c) => c.kind === "audio" && resolveAssetFile(c.asset))
+      .sort((a, b) => (Number(a.start) || 0) - (Number(b.start) || 0));
+    const titleClips = clips.filter((c) => c.kind === "title" && c.text);
+
+    if (visualClips.length === 0 && audioClips.length === 0 && clips.length === 0) {
+      throw error("Add footage or audio to the timeline before exporting.");
+    }
+
+    const args = ["-y", "-progress", "pipe:1", "-nostats"];
+    const fcParts = [];
+    let nextIdx = 0;
+    const segVLabels = [];
+    const segALabels = [];
+
+    if (visualClips.length > 0) {
+      for (let i = 0; i < visualClips.length; i++) {
+        const vc = visualClips[i];
+        const vPath = resolveAssetFile(vc.asset);
+        const segDur = Math.max(0.1, Number(vc.dur) || 1);
+        const ss = Math.max(0, Number(vc.srcIn) || 0);
+        if (vc.kind === "image") {
+          args.push("-loop", "1", "-t", String(segDur), "-i", vPath);
+        } else {
+          if (ss > 0) args.push("-ss", String(ss));
+          args.push("-t", String(segDur), "-i", vPath);
+        }
+        const idx = nextIdx++;
+        const vfSeg = [
+          `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
+          `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#000000`,
+          `fps=${fps}`,
+          "format=yuv420p",
+          "setsar=1",
+        ];
+        if (vc.grade) {
+          const g = vc.grade;
+          const br = Math.max(-0.5, Math.min(0.5, (Number(g.exp ?? g.exposure) || 0) * 0.25));
+          const ct = Math.max(0.4, Math.min(2.0, 1 + (Number(g.contrast) || 0) * 0.01));
+          const satVal = Number.isFinite(Number(g.sat)) ? Math.max(0, Math.min(2.5, 1 + Number(g.sat) * 0.01)) : (g.preset === "mono" ? 0 : 1.08);
+          vfSeg.push(`eq=brightness=${br.toFixed(3)}:contrast=${ct.toFixed(3)}:saturation=${satVal.toFixed(3)}`);
+        }
+        fcParts.push(`[${idx}:v]${vfSeg.join(",")}[vseg${i}]`);
+        segVLabels.push(`[vseg${i}]`);
+
+        if (vc.kind === "video" && audioClips.length === 0) {
+          const segVol = Math.max(0, Math.min(2, Number(vc.volume ?? 100) / 100));
+          const segAf = [`volume=${segVol.toFixed(3)}`, "aformat=sample_rates=48000:channel_layouts=stereo"];
+          fcParts.push(`[${idx}:a]${segAf.join(",")}[aseg${i}]`);
+          segALabels.push(`[aseg${i}]`);
+        }
+      }
+    } else {
+      args.push("-f", "lavfi", "-i", `color=c=#121417:s=${width}x${height}:r=${fps}:d=${durationSec}`);
+      const idx = nextIdx++;
+      fcParts.push(`[${idx}:v]format=yuv420p,setsar=1[vseg0]`);
+      segVLabels.push("[vseg0]");
+    }
+
+    let audioFromExternal = false;
+    if (audioClips.length > 0) {
+      audioFromExternal = true;
+      for (let i = 0; i < audioClips.length; i++) {
+        const ac = audioClips[i];
+        const aPath = resolveAssetFile(ac.asset);
+        const ss = Math.max(0, Number(ac.srcIn) || 0);
+        const segDur = Math.max(0.1, Number(ac.dur) || 1);
+        if (ss > 0) args.push("-ss", String(ss));
+        args.push("-t", String(segDur), "-i", aPath);
+        const idx = nextIdx++;
+        const segVol = Math.max(0, Math.min(2, Number(ac.volume ?? 100) / 100));
+        fcParts.push(`[${idx}:a]volume=${segVol.toFixed(3)},aformat=sample_rates=48000:channel_layouts=stereo[aseg${i}]`);
+        segALabels.push(`[aseg${i}]`);
+      }
+    } else if (segALabels.length === 0) {
+      args.push("-f", "lavfi", "-i", `anullsrc=r=48000:cl=stereo:d=${durationSec}`);
+      const idx = nextIdx++;
+      fcParts.push(`[${idx}:a]anull[aseg0]`);
+      segALabels.push("[aseg0]");
+    }
+
+    if (segVLabels.length > 1) {
+      fcParts.push(`${segVLabels.join("")}concat=n=${segVLabels.length}:v=1:a=0[vbase]`);
+    } else {
+      fcParts.push(`${segVLabels[0]}copy[vbase]`);
+    }
+    if (segALabels.length > 1) {
+      fcParts.push(`${segALabels.join("")}concat=n=${segALabels.length}:v=0:a=1[abase]`);
+    } else {
+      fcParts.push(`${segALabels[0]}anull[abase]`);
+    }
+
+    let curVideoTag = "[vbase]";
+    if (titleClips.length > 0) {
+      const templatesPy = path.join(__dirname, "../captions/templates.py");
+      for (let i = 0; i < titleClips.length; i++) {
+        const tc = titleClips[i];
+        const pngPath = path.join(dir, `title-${i}.png`);
+        const spec = {
+          width,
+          height,
+          text: String(tc.text),
+          template: tc.template || "neon-pill-highlight",
+          fontPreset: tc.fontPreset || "display-bold",
+          fontSize: Math.max(24, Math.min(180, Number(tc.fontSize) || 58)),
+          dx: Number(tc.transform?.x) || 0,
+          dy: Number(tc.transform?.y) || Math.round(height * 0.22),
+          highlightWord: tc.highlightWord || null,
+          badgeText: tc.badgeText || null,
+        };
+        try {
+          require("node:child_process").execFileSync("python3", [templatesPy, pngPath], {
+            input: JSON.stringify(spec),
+            encoding: "utf8",
+          });
+          if (fs.existsSync(pngPath)) {
+            args.push("-loop", "1", "-t", String(durationSec), "-i", pngPath);
+            const tIdx = nextIdx++;
+            const startT = Math.max(0, Number(tc.start) || 0).toFixed(2);
+            const endT = Math.max(0.1, (Number(tc.start) || 0) + (Number(tc.dur) || 3)).toFixed(2);
+            const nextTag = `[vov${i}]`;
+            fcParts.push(`${curVideoTag}[${tIdx}:v]overlay=0:0:enable='between(t,${startT},${endT})'${nextTag}`);
+            curVideoTag = nextTag;
+          }
+        } catch {}
+      }
+    }
+
+    const activeAudioClip = audioFromExternal ? audioClips[0] : (visualClips.find((v) => v.kind === "video") || null);
+    const afParts = [];
+    if (activeAudioClip) {
+      if (Array.isArray(activeAudioClip.audioFx)) {
+        for (const fx of activeAudioClip.audioFx) {
+          if (fx.enabled === false) continue;
+          if (fx.type === "highpass") {
+            afParts.push(`highpass=f=${Math.max(20, Math.min(2000, Number(fx.params?.frequency) || 80))}`);
+          } else if (fx.type === "lowpass") {
+            afParts.push(`lowpass=f=${Math.max(200, Math.min(20000, Number(fx.params?.frequency) || 12000))}`);
+          } else if (fx.type === "peaking") {
+            const f = Math.max(40, Math.min(18000, Number(fx.params?.frequency) || 3000));
+            const gDb = Math.max(-18, Math.min(18, Number(fx.params?.gain) || 0));
+            const q = Math.max(0.2, Math.min(10, Number(fx.params?.q) || 1));
+            afParts.push(`equalizer=f=${f}:t=q:w=${q}:g=${gDb}`);
+          } else if (fx.type === "compressor") {
+            afParts.push(`acompressor=threshold=-18dB:ratio=3:attack=10:release=120`);
+          } else if (fx.type === "limiter") {
+            afParts.push(`alimiter=limit=-1dB`);
+          } else if (fx.type === "gate") {
+            const thresh = Number(fx.params?.threshold) || -42;
+            const lin = Math.pow(10, thresh / 20);
+            afParts.push(`agate=threshold=${lin.toFixed(5)}:ratio=3:attack=15:release=120`);
+          }
+        }
+      }
+      if (Number(activeAudioClip.fadeIn) > 0) {
+        afParts.push(`afade=t=in:st=0:d=${Number(activeAudioClip.fadeIn).toFixed(2)}`);
+      }
+      if (Number(activeAudioClip.fadeOut) > 0) {
+        const st = Math.max(0, durationSec - Number(activeAudioClip.fadeOut));
+        afParts.push(`afade=t=out:st=${st.toFixed(2)}:d=${Number(activeAudioClip.fadeOut).toFixed(2)}`);
+      }
+    }
+    if (afParts.length === 0) afParts.push("anull");
+    fcParts.push(`[abase]${afParts.join(",")}[aout]`);
+    fcParts.push(`${curVideoTag}format=yuv420p[vout]`);
+
+    args.push("-filter_complex", fcParts.join(";"));
+    args.push("-map", "[vout]", "-map", "[aout]");
+    args.push("-r", String(fps), "-t", String(durationSec));
+
+    const { getVideoEncoderArgs } = require("../renderers/video-encoder.js");
+    args.push(...getVideoEncoderArgs({ isMov, isWebm, isHevc }));
+    args.push(outPath);
+
+    this.busy = true;
+    this.state.render = {
+      id,
+      status: "RENDERING",
+      phase: "Composing",
+      progress: 0.02,
+      revision: proj.revision,
+      codec: codecLabel,
+      outputPath: outPath,
+      startedAt: new Date().toISOString(),
+    };
+    this.save();
+
+    const child = require("node:child_process").spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
+    this.desktopRenderChild = child;
+    let stderr = "";
+    let buf = "";
+
+    child.stdout.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (line.startsWith("out_time_us=")) {
+          const us = Number(line.slice(12));
+          if (Number.isFinite(us) && us >= 0) {
+            const pct = Math.max(0.05, Math.min(0.95, us / (durationSec * 1e6)));
+            this.state.render.progress = pct;
+            this.state.render.phase = pct < 0.3 ? "Rasterizing" : pct < 0.85 ? "Encoding" : "QA";
+          }
+        }
+      }
+      this.save();
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk.toString("utf8")).slice(-3000);
+    });
+    child.once("close", (code, signal) => {
+      this.busy = false;
+      this.desktopRenderChild = null;
+      if (this.state.render?.status === "CANCELLING") {
+        this.state.render = { ...this.state.render, status: "CANCELLED", phase: "CANCELLED", finishedAt: new Date().toISOString(), message: "Export cancelled." };
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+        this.save();
+        return;
+      }
+      if (code === 0 && fs.existsSync(outPath)) {
+        const sha = fileHash(outPath);
+        const stat = fs.statSync(outPath);
+        this.state.outputs.push({ id, path: outPath, sha256: sha, sizeBytes: stat.size, revision: proj.revision, ext, at: new Date().toISOString() });
+        this.state.render = { ...this.state.render, status: "SUCCEEDED", phase: "QA", progress: 1, outputId: id, outputPath: outPath, sha256: sha, sizeBytes: stat.size, finishedAt: new Date().toISOString() };
+        this.message("system", `Export ready (${codecLabel}, ${(stat.size / (1024 * 1024)).toFixed(1)} MB).`);
+      } else {
+        this.state.render = { ...this.state.render, status: "FAILED", phase: "FAILED", message: stderr || `FFmpeg exited with code ${code ?? signal}`, finishedAt: new Date().toISOString() };
+      }
+      this.save();
+    });
+    child.once("error", (err) => {
+      this.busy = false;
+      this.desktopRenderChild = null;
+      this.state.render = { ...this.state.render, status: "FAILED", phase: "FAILED", message: err.message, finishedAt: new Date().toISOString() };
+      this.save();
+    });
+
+    return this.state.render;
+  }
   message(role, text, extra = {}) {
     this.state.messages.push({
       id: crypto.randomUUID(),
@@ -545,7 +1318,7 @@ class StudioServer {
     const project = this.project();
     const allowed = new Set(
       this.state.media.flatMap((m) =>
-        [m.path, m.audioAsset?.path].filter(Boolean),
+        [m.path, m.audioAsset?.path, m.normalization?.original?.path].filter(Boolean),
       ),
     );
     for (const op of operations) {
@@ -555,7 +1328,11 @@ class StudioServer {
         !internalPaths.includes(op.params?.src)
       )
         throw error("Only media imported into this workspace can be used.");
-      const encoded = JSON.stringify(op.params);
+      const sanitizedParams =
+        op.type === "add_asset" && (allowed.has(op.params?.src) || internalPaths.includes(op.params?.src))
+          ? { ...op.params, metadata: undefined }
+          : op.params;
+      const encoded = JSON.stringify(sanitizedParams);
       if (
         !internalPaths.length &&
         /"(?:path|filePath|mediaPath|render_font|lutId)"\s*:/.test(encoded)
@@ -577,6 +1354,44 @@ class StudioServer {
         };
         inspect(op.params);
       }
+    }
+    const isDesktopExtended =
+      operations.some((op) => op.type === "set_audio_fx" || op.type === "skip_silences") ||
+      (this.state.desktopSynced &&
+        operations.every((op) =>
+          [
+            "set_audio_fx",
+            "skip_silences",
+            "set_transform",
+            "set_volume",
+            "modify_clip",
+            "split_clip",
+            "delete_clip",
+            "insert_clip",
+          ].includes(op.type),
+        ));
+    if (isDesktopExtended) {
+      const id = "prop-" + crypto.randomUUID();
+      const execDigest = crypto.createHash("sha256").update(JSON.stringify(operations)).digest("hex");
+      this.state.proposal = {
+        id,
+        digest: execDigest,
+        desktopOnly: true,
+        summary,
+        source,
+        requestId,
+        historyAction,
+        baseRevision: project.revision,
+        operations,
+        expires: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+        planning,
+      };
+      this.message("assistant", summary, {
+        source,
+        proposalId: id,
+      });
+      this.save();
+      return this.state.proposal;
     }
     const plan = operationPlan(project, operations);
     if (plan.target_duration_ticks > 120 * TICKS)
@@ -646,16 +1461,93 @@ class StudioServer {
         409,
       );
     const before = this.project();
-    const issued = A.confirmReviewedExecution({
-      requestId: p.id,
-      executionDigest: body.digest,
-      storageDir: this.approvals,
-    });
-    const result = X.execute({
-      approvalToken: issued.token,
-      storageDir: this.approvals,
-    });
-    if (!result.success) throw error(result.error.message, 409);
+    let result;
+    if (p.desktopOnly) {
+      const nextProj = JSON.parse(JSON.stringify(before));
+      const matchClip = (c, targetId) => c.id === targetId || c.id.startsWith(`${targetId}_take_`);
+      for (const op of p.operations) {
+        if (op.type === "set_audio_fx" && op.params?.clipId) {
+          nextProj.clips = nextProj.clips.map((c) =>
+            matchClip(c, op.params.clipId)
+              ? { ...c, audioFx: op.params.nodes || op.params.audioFx || [], audioPreset: op.params.preset || op.params.audioPreset }
+              : c,
+          );
+        } else if (op.type === "skip_silences" && op.params?.clipId && Array.isArray(op.params.cutSegments)) {
+          const target = nextProj.clips.find((c) => c.id === op.params.clipId);
+          if (target) {
+            const idx = nextProj.clips.indexOf(target);
+            const segs = op.params.cutSegments.map((seg, i) => ({
+              ...target,
+              id: `${target.id}_take_${i + 1}`,
+              name: `${target.name || target.id} (Take ${i + 1})`,
+              startTick: Math.round((seg.start || 0) * TICKS),
+              durationTicks: Math.max(1200, Math.round((seg.dur || 0.5) * TICKS)),
+              inTick: Math.round((seg.srcIn || 0) * TICKS),
+              source: target.source ? { ...target.source, inTick: Math.round((seg.srcIn || 0) * TICKS) } : undefined,
+            }));
+            nextProj.clips = [...nextProj.clips.slice(0, idx), ...segs, ...nextProj.clips.slice(idx + 1)];
+          }
+          } else if (op.type === "set_volume" && op.params?.clipId) {
+            nextProj.clips = nextProj.clips.map((c) =>
+              matchClip(c, op.params.clipId) ? { ...c, volume: Number(op.params.volume) ?? 100 } : c,
+            );
+          } else if (op.type === "set_transform" && op.params?.clipId && op.params.transform) {
+            nextProj.clips = nextProj.clips.map((c) =>
+              matchClip(c, op.params.clipId) ? { ...c, transform: { ...(c.transform || {}), ...op.params.transform } } : c,
+            );
+          } else if (op.type === "modify_clip" && op.params?.clipId) {
+            nextProj.clips = nextProj.clips.map((c) =>
+              matchClip(c, op.params.clipId)
+                ? {
+                    ...c,
+                    ...(op.params.colorGrade || op.params.grade ? { colorGrade: op.params.colorGrade || op.params.grade } : {}),
+                    ...(op.params.fadeIn != null ? { fadeIn: op.params.fadeIn } : {}),
+                    ...(op.params.fadeOut != null ? { fadeOut: op.params.fadeOut } : {}),
+                    ...(op.params.volume != null ? { volume: op.params.volume } : {}),
+                  }
+                : c,
+            );
+          } else if (op.type === "delete_clip" && op.params?.clipId) {
+            nextProj.clips = nextProj.clips.filter((c) => c.id !== op.params.clipId);
+          } else if (op.type === "insert_clip" && op.params?.type === "text") {
+            nextProj.clips.push({
+              id: op.params.id || "t-" + crypto.randomUUID(),
+              trackId: op.params.trackId || "V2",
+              type: "text",
+              name: op.params.typography?.text || "Title",
+              startTick: op.params.startTick || 0,
+              durationTicks: op.params.durationTicks || 360000,
+              typography: op.params.typography,
+              transform: op.params.transform || { x: 0, y: 120, scale: 1, rotation: 0, opacity: 1 },
+            });
+          } else if (op.type === "split_clip" && op.params?.clipId) {
+            const target = nextProj.clips.find((c) => c.id === op.params.clipId);
+            if (target && op.params.splitTick > target.startTick && op.params.splitTick < target.startTick + target.durationTicks) {
+              const idx = nextProj.clips.indexOf(target);
+              const leftDur = op.params.splitTick - target.startTick;
+              const rightDur = target.durationTicks - leftDur;
+              const a = { ...target, durationTicks: leftDur };
+              const b = { ...target, id: `${target.id}_2`, startTick: op.params.splitTick, durationTicks: rightDur, inTick: (target.inTick || 0) + leftDur };
+              nextProj.clips = [...nextProj.clips.slice(0, idx), a, b, ...nextProj.clips.slice(idx + 1)];
+            }
+          }
+        }
+        nextProj.revision = (before.revision || 0) + 1;
+      durableWrite(path.join(this.projectsDir, `${nextProj.id}.json`), nextProj);
+      durableWrite(this.projectPath, nextProj);
+      result = { success: true, execution_id: "exec-" + crypto.randomUUID(), revision: nextProj.revision };
+    } else {
+      const issued = A.confirmReviewedExecution({
+        requestId: p.id,
+        executionDigest: body.digest,
+        storageDir: this.approvals,
+      });
+      result = X.execute({
+        approvalToken: issued.token,
+        storageDir: this.approvals,
+      });
+      if (!result.success) throw error(result.error.message, 409);
+    }
     if (p.historyAction) {
       const opposite = p.historyAction === "undo" ? "redo" : "undo";
       this.state[p.historyAction].pop();
@@ -1070,6 +1962,7 @@ class StudioServer {
       "Content-Type": type || "video/mp4",
       "Content-Length": end - start + 1,
       "Accept-Ranges": "bytes",
+      "Access-Control-Allow-Origin": "*",
       "X-Content-Type-Options": "nosniff",
     };
     if (status === 206)
@@ -1077,6 +1970,7 @@ class StudioServer {
     if (download)
       headers["Content-Disposition"] = 'attachment; filename="' + name + '"';
     res.writeHead(status, headers);
+    if (req.method === "HEAD") return res.end();
     fs.createReadStream(file, { start, end })
       .on("error", () => res.destroy())
       .pipe(res);
@@ -1528,6 +2422,22 @@ class StudioServer {
         }
         if (p === "/api/agent/context" && req.method === "GET")
           return this.json(res, 200, this.context());
+        if (p === "/api/agent/state" && req.method === "GET")
+          return this.json(res, 200, {
+            ...this.view(),
+            project: this.project(),
+          });
+        if (p === "/api/agent/render-status" && req.method === "GET")
+          return this.json(res, 200, {
+            render: this.state.render || null,
+            busy: this.busy,
+          });
+        if (p === "/api/agent/audio-fx" && req.method === "POST")
+          return this.json(res, 200, this.proposeAudioFx(await this.body(req)));
+        if (p === "/api/agent/silences" && req.method === "POST")
+          return this.json(res, 200, await this.detectSilencesForClip(await this.body(req)));
+        if (p === "/api/agent/captions" && req.method === "POST")
+          return this.json(res, 200, await this.generateCaptionsForProject(await this.body(req)));
         if (p === "/api/agent/title" && req.method === "POST") {
           const b = await this.body(req);
           const request = this.state.requests.find(
@@ -1598,7 +2508,72 @@ class StudioServer {
         }
         throw error("Unknown agent route", 404);
       }
+      if (req.method === "GET" && p === "/api/review-token") {
+        const validOrigins = [
+          this.origin,
+          "http://localhost:" + this.port,
+          "http://127.0.0.1:" + this.port,
+          "tauri://localhost",
+          "http://tauri.localhost",
+          "https://tauri.localhost",
+        ];
+        const origin = req.headers.origin;
+        if (origin && !validOrigins.includes(origin))
+          throw error("Origin not authorized for Studio bridge.", 403);
+        return this.json(res, 200, { token: this.csrf });
+      }
       if (req.method === "POST") this.browserAuth(req);
+      if (req.method === "GET" && p === "/api/account")
+        return this.json(res, 200, this.getAccount());
+      if (req.method === "POST" && p === "/api/account")
+        return this.json(res, 200, this.saveAccount(await this.body(req)));
+      if (req.method === "DELETE" && p === "/api/account")
+        return this.json(res, 200, this.disconnectAccount());
+      if (req.method === "GET" && p === "/api/ide/clients")
+        return this.json(res, 200, { clients: this.ideClients(), agentConnected: Date.now() - Date.parse(this.state.agentSeen || 0) < 60000 });
+      if (req.method === "POST" && p === "/api/ide/configure")
+        return this.json(res, 200, this.configureIdeClient((await this.body(req)).client));
+      if (req.method === "POST" && p === "/api/desktop/import-path") {
+        const b = await this.body(req);
+        const filePath = typeof b.path === "string" ? path.resolve(b.path) : "";
+        if (!filePath || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+          throw error("Media file not found on disk", 404);
+        }
+        this.assertIdle();
+        this.busy = true;
+        try {
+          const m = await this.mediaFromFile(filePath, b.name || path.basename(filePath));
+          return this.json(res, 201, {
+            id: m.id,
+            name: m.name,
+            path: m.path,
+            type: m.type,
+            url: `/api/media/${encodeURIComponent(m.id)}`,
+            poster: m.poster ? `/api/media/${encodeURIComponent(m.id)}?poster=1` : undefined,
+            duration: m.duration || 10,
+            w: m.width || 1920,
+            h: m.height || 1080,
+          });
+        } finally {
+          this.busy = false;
+        }
+      }
+      if (req.method === "POST" && p === "/api/desktop/demo") {
+        const m = await this.demo();
+        return this.json(res, 201, {
+          ok: true,
+          media: {
+            id: m.id,
+            name: m.name,
+            path: m.path,
+            url: `${this.origin}/api/media/${encodeURIComponent(m.id)}`,
+            poster: m.poster ? `${this.origin}/api/media/${encodeURIComponent(m.id)}?poster=1` : undefined,
+            duration: m.duration || 12,
+            w: m.width || 1920,
+            h: m.height || 1080,
+          },
+        });
+      }
       if (req.method === "GET" && p === "/api/integrations/status")
         return this.json(res, 200, { wispr: this.voice.status(), viasocket: this.workflows.status() });
       if (req.method === "POST" && p === "/api/integrations/viasocket/test") {
@@ -1795,12 +2770,32 @@ class StudioServer {
         res.writeHead(204);
         return res.end();
       }
+      if (req.method === "GET" && p === "/api/capabilities") {
+        const { hasVideoToolbox } = require("../renderers/video-encoder.js");
+        const desktopInstalled = this.isDesktopAppInstalled();
+        const isDesktop = desktopInstalled || Boolean(this.state.desktopSynced);
+        return this.json(res, 200, {
+          runtime: isDesktop ? "desktop" : "web",
+          desktopInstalled,
+          desktopSynced: Boolean(this.state.desktopSynced),
+          proUnlocked: isDesktop,
+          templates: [
+            { id: "neon-pill-highlight", name: "Neon Pill Highlight", pro: true },
+            { id: "kinetic-bold-pop", name: "Kinetic Bold Pop", pro: true },
+            { id: "editorial-step-card", name: "Editorial Step Card", pro: true },
+          ],
+          fontPresets: ["display-bold", "editorial-sans", "tech-mono"],
+          hardwareEncoder: hasVideoToolbox() ? "h264_videotoolbox" : null,
+          localModel: await checkLocalModelHealth(),
+        });
+      }
       if (req.method === "GET" && p === "/api/connection")
         return this.json(res, 200, {
           command: process.execPath,
           args: [path.join(ROOT, "bin/eme-studio-mcp.js")],
           root: this.root,
           configured: "Local IDE / MCP",
+          localModel: await checkLocalModelHealth(),
           partner: {
             wispr: this.voice.status().configured
               ? "API configured; live verification pending"
@@ -1853,24 +2848,120 @@ class StudioServer {
           b.prompt.length > 4000
         )
           throw error("Enter an editing request up to 4000 characters.");
-        if (!this.project().clips.length)
+        if (!this.project().clips.length && b.inputSource !== "desktop-ui")
           throw error("Add footage to the timeline first.");
         if (this.state.proposal)
           throw error(
             "Review or dismiss the current proposal before sending another request.",
             409,
           );
+        const isLocalModel = b.mode === "local-model" || b.planner === "local";
         const request = {
           id: crypto.randomUUID(),
           prompt: b.prompt.trim(),
           ...requestContext(b, this.project()),
-          status: "QUEUED",
+          status: isLocalModel ? "LOCAL_PLANNING" : "QUEUED",
           createdAt: new Date().toISOString(),
         };
         this.state.requests.push(request);
         this.message("user", request.prompt);
         this.workflows.emit("request.queued", this.project(), { requestId: request.id, inputSource: request.inputSource });
+        if (isLocalModel) {
+          try {
+            let plan = await planWithLocalModel({
+              ...b,
+              prompt: request.prompt,
+              playheadTick: b.playheadTick || 0,
+              project: this.project(),
+              media: this.state.media,
+            });
+            if (plan.requiresCaptionPipeline) {
+              const capRes = await this.generateCaptionsForProject({ commit: false });
+              plan = {
+                ...plan,
+                operations: capRes.operations || [],
+                summary: `Generated ${capRes.captionCount} word-timed captions across all speakers (${capRes.template}).`,
+              };
+            }
+            let proposal = null;
+            if (plan.operations.length > 0) {
+              proposal = this.pending(plan.operations, {
+                summary: plan.summary,
+                source: `Local EME Model (${plan.model})`,
+                requestId: request.id,
+              });
+              request.status = "PROPOSED";
+            } else {
+              request.status = "COMPLETED";
+              this.message("assistant", plan.summary);
+            }
+            return this.json(res, 200, { ...request, proposal, localPlan: plan });
+          } catch (err) {
+            request.status = "FAILED";
+            this.message("assistant", `Local model planning failed: ${err.message}`);
+            return this.json(res, 502, { ...request, error: err.message });
+          }
+        }
         return this.json(res, 202, request);
+      }
+      if (req.method === "POST" && p === "/api/captions/generate") {
+        return this.json(res, 200, await this.generateCaptionsForProject(await this.body(req)));
+      }
+      if (req.method === "POST" && p === "/api/understand") {
+        const understanding = await analyzeVideoForPlanning({
+          project: this.project(),
+          media: this.state.media,
+        });
+        return this.json(res, 200, { ok: true, understanding });
+      }
+      if (req.method === "POST" && p === "/api/local-plan") {
+        this.assertIdle();
+        const b = await this.body(req);
+        if (this.state.proposal && b.stageProposal !== false)
+          throw error(
+            "Review or dismiss the current proposal before creating another plan.",
+            409,
+          );
+        const understanding =
+          b.understandFirst !== false && (this.project().clips || []).length > 0
+            ? await analyzeVideoForPlanning({
+                project: this.project(),
+                media: this.state.media,
+              })
+            : b.understanding || null;
+        let plan = await planWithLocalModel({
+          ...b,
+          prompt: b.prompt || "",
+          playheadTick: b.playheadTick || 0,
+          project: this.project(),
+          media: this.state.media,
+          understanding,
+        });
+        if (plan.requiresCaptionPipeline) {
+          const capRes = await this.generateCaptionsForProject({ commit: false });
+          plan = {
+            ...plan,
+            operations: capRes.operations || [],
+            summary: `Generated ${capRes.captionCount} word-timed captions across all speakers (${capRes.template}).`,
+          };
+        }
+        let proposal = null;
+        if (plan.operations.length > 0 && b.stageProposal !== false) {
+          proposal = this.pending(plan.operations, {
+            summary: plan.summary,
+            source: `Local EME Model (${plan.model})`,
+            requestId: b.requestId || null,
+          });
+        } else if (!plan.operations.length) {
+          this.message("assistant", plan.summary);
+        }
+        return this.json(res, 200, {
+          ok: true,
+          understanding,
+          stageOnly: true,
+          ...plan,
+          proposal,
+        });
       }
       if (req.method === "POST" && p === "/api/approve")
         return this.json(res, 200, this.approve(await this.body(req)));
@@ -1897,8 +2988,21 @@ class StudioServer {
       }
       if (req.method === "POST" && p === "/api/render")
         return this.json(res, 202, await this.render());
+      if (req.method === "POST" && p === "/api/desktop/render")
+        return this.json(res, 202, await this.renderDesktop(await this.body(req, 10 * 1024 * 1024)));
+      if (req.method === "POST" && p === "/api/desktop/render/cancel") {
+        if (this.desktopRenderChild) {
+          this.state.render.status = "CANCELLING";
+          this.desktopRenderChild.kill("SIGTERM");
+          this.save();
+          return this.json(res, 202, this.state.render);
+        }
+        throw error("No desktop render is running.", 409);
+      }
       if (req.method === "GET" && p === "/api/projects")
         return this.json(res, 200, this.listProjects());
+      if (req.method === "POST" && p === "/api/projects/sync")
+        return this.json(res, 200, this.syncDesktopProject(await this.body(req, 10 * 1024 * 1024)));
       if (req.method === "POST" && p === "/api/projects/create")
         return this.json(res, 201, this.createProject(await this.body(req)));
       if (req.method === "POST" && p === "/api/projects/switch")
@@ -1960,8 +3064,8 @@ class StudioServer {
         const current=this.project();if(current.assets.find(a=>a.id===id)?.sha256!==asset.sha256||(clipId&&(!current.clips.some(c=>c.id===clipId&&c.type==='video'&&c.source?.assetId===id)||digest(current.clips.find(c=>c.id===clipId)?.colorGrade??null)!==gradeHash)))throw error('Color preview changed; request the latest revision',409);
         return this.serveFile(req,res,file,{type:'video/mp4'});
       }
-      if (req.method === "GET" && p.startsWith("/api/media/")) {
-        const id = p.slice(11),
+      if ((req.method === "GET" || req.method === "HEAD") && p.startsWith("/api/media/")) {
+        const id = decodeURIComponent(p.slice(11)),
           extracted = this.state.media.find(
             (m) => m.audioAsset?.id === id,
           )?.audioAsset,
@@ -1976,6 +3080,17 @@ class StudioServer {
         const file = poster ? m?.poster : m?.path || o.path;
         if (!file || !fs.existsSync(file))
           throw error("Media unavailable", 404);
+        const ext = path.extname(m?.name || file || "").toLowerCase();
+        const videoMime =
+          ext === ".mov"
+            ? "video/quicktime"
+            : ext === ".webm"
+              ? "video/webm"
+              : ext === ".m4v"
+                ? "video/x-m4v"
+                : ext === ".mkv"
+                  ? "video/x-matroska"
+                  : "video/mp4";
         return this.serveFile(req, res, file, {
           download: url.searchParams.has("download"),
           name: `EME-revision-${o?.revision || 0}.mp4`,
@@ -1983,7 +3098,7 @@ class StudioServer {
             ? (m?.type === "image" ? "image/png" : "image/jpeg")
             : m?.type === "audio"
               ? m.mime || "audio/mpeg"
-              : m?.type === "image" ? "image/png" : "video/mp4",
+              : m?.type === "image" ? "image/png" : videoMime,
         });
       }
       if (req.method === "GET" && p.startsWith("/api/visual-asset/")) {
@@ -2059,6 +3174,7 @@ class StudioServer {
                 ? "text/javascript"
                 : "text/css",
           "Cache-Control": "no-store",
+          "Access-Control-Allow-Origin": "*",
           "Content-Security-Policy":
             "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
           "X-Content-Type-Options": "nosniff",
@@ -2129,6 +3245,7 @@ class StudioServer {
           url: this.origin,
           token: this.agentToken,
         });
+        try { this.autoConfigureDetectedIdes(); } catch {}
         this.designMemory.notify();
         resolve(this);
       });
