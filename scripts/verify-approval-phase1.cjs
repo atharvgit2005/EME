@@ -29,6 +29,10 @@ for (const group of groups) {
   const raw = (run.stdout || '') + (run.stderr || '') + (run.error ? `\n${run.error.stack}\n` : '');
   fs.writeFileSync(log, raw, { flag: 'wx' });
   const summary = raw.split('\n').filter(line => /^# (tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) /.test(line));
+  if (run.status !== 0) {
+    const failedLines = raw.split('\n').filter(line => /^(not ok |  )/.test(line)).slice(0, 40).join('\n');
+    if (failedLines) process.stderr.write(`\n[${group.name} failures]\n${failedLines}\n`);
+  }
   results.push({ group: group.name, command: [process.execPath, ...args], cwd: group.cwd,
     exitCode: run.status, signal: run.signal, log, summary });
   process.stdout.write(JSON.stringify(results[results.length - 1]) + '\n');
