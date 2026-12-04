@@ -96,7 +96,7 @@ globalThis.tailwind.config = {
 };
 if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
 </script>
-  <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Inter:wght@400;500;700;800;900&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Inter:wght@400;500;700;800;900&family=Space+Grotesk:wght@500;600;700&family=Unbounded:wght@700&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
   <style>
     .font-mono, .font-label {
@@ -165,21 +165,51 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
       35% { fill-opacity: 0.35; }
       100% { fill-opacity: 1; }
     }
+    @keyframes introLogoIn {
+      0% { opacity: 0; transform: scale(2.15); filter: blur(8px); }
+      100% { opacity: 1; transform: scale(1); filter: blur(0px); }
+    }
+    #intro-curtain {
+      background: radial-gradient(ellipse 75% 70% at 50% 45%, rgba(7, 5, 20, 0.35) 0%, rgba(0, 0, 0, 0.72) 100%);
+      transition: opacity 650ms cubic-bezier(0.16, 1, 0.3, 1), transform 750ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    #intro-logo-wrap {
+      animation: introLogoIn 900ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    body.hero-ready #intro-curtain {
+      opacity: 0;
+      transform: scale(1.16);
+      pointer-events: none;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #intro-curtain { display: none !important; }
+    }
     @media (prefers-reduced-motion: no-preference) {
-      .animate-hero-in {
+      body:not(.hero-ready) .animate-hero-in,
+      body:not(.hero-ready) .animate-hero-in-delay {
+        opacity: 0;
+      }
+      body.hero-ready .animate-hero-in {
         animation: fadeSlideUp 850ms cubic-bezier(0.19, 1, 0.22, 1) both;
       }
-      .animate-hero-in-delay {
+      body.hero-ready .animate-hero-in-delay {
         animation: fadeSlideUp 850ms cubic-bezier(0.19, 1, 0.22, 1) 160ms both;
       }
-      .script-write-stroke {
+      body:not(.hero-ready) .script-write-stroke {
         stroke-dasharray: 1400;
         stroke-dashoffset: 1400;
-        animation: writeStroke 1.4s cubic-bezier(0.25, 0.1, 0.25, 1) 0.05s forwards;
       }
-      .script-write-fill {
+      body:not(.hero-ready) .script-write-fill {
         fill-opacity: 0;
-        animation: fillReveal 1.3s cubic-bezier(0.25, 0.1, 0.25, 1) 0.35s forwards;
+      }
+      body.hero-ready .script-write-stroke {
+        stroke-dasharray: 1400;
+        stroke-dashoffset: 1400;
+        animation: writeStroke 1.25s cubic-bezier(0.22, 1, 0.36, 1) 0.08s forwards;
+      }
+      body.hero-ready .script-write-fill {
+        fill-opacity: 0;
+        animation: fillReveal 1.15s cubic-bezier(0.22, 1, 0.36, 1) 0.32s forwards;
       }
     }
     .liquid-glass {
@@ -222,6 +252,15 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
 </head>
 <body class="bg-surface text-on-surface font-body antialiased overflow-x-hidden selection:bg-primary selection:text-on-primary">
   <a href="#top" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:bg-primary focus:text-on-primary focus:rounded-lg font-mono text-label-sm">Skip to content</a>
+
+  <!-- Rockstar-style Logo Intro Curtain (over the live Hero ShaderGradient) -->
+  <div id="intro-curtain" class="fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 select-none" aria-hidden="true">
+    <div id="intro-logo-wrap" class="flex flex-col items-center gap-4">
+      <img src="assets/eme-logo.svg?v=3" width="180" height="180" alt="" class="w-32 h-32 sm:w-44 sm:h-44 md:w-52 md:h-52 object-contain drop-shadow-[0_14px_40px_rgba(230,251,102,0.22)]">
+      <span id="intro-wordmark" class="uppercase text-primary/90" style="font-family: 'Unbounded', sans-serif; font-weight: 700; font-size: 15px; letter-spacing: 0.20em;">EME STUDIO</span>
+    </div>
+  </div>
+
   <div class="min-h-[100svh] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
 
     <!-- Top Bar (hidden at top of hero, appears on scroll) -->
@@ -294,7 +333,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
         </div>
 
         <!-- Giant Edge-to-Edge Cropped Watermark Typography -->
-        <div class="relative z-10 w-full overflow-hidden select-none pt-2">
+        <div class="relative z-10 w-full overflow-hidden select-none pt-2 animate-hero-in-delay">
           <div class="font-display text-[11.8vw] leading-[0.78] font-black text-center whitespace-nowrap tracking-[-0.04em] text-primary opacity-90 -mx-[3vw] -mb-[2.1vw]">
             2026 * EME STUDIO
           </div>
@@ -621,6 +660,26 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
   </div>
 
   <script>
+    // -1. Intro Logo Curtain -> Smooth Hero Reveal once fonts & WebGL are warmed up
+    (function () {
+      const curtain = document.getElementById('intro-curtain');
+      const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (prefersReduced || !curtain) {
+        document.body.classList.add('hero-ready');
+        if (curtain) curtain.remove();
+        return;
+      }
+      const minHold = new Promise((r) => setTimeout(r, 1100));
+      const fontsReady = document.fonts ? document.fonts.ready.catch(() => {}) : Promise.resolve();
+      const maxWait = new Promise((r) => setTimeout(r, 2200));
+      Promise.race([Promise.all([minHold, fontsReady]), maxWait]).then(() => {
+        requestAnimationFrame(() => {
+          document.body.classList.add('hero-ready');
+          setTimeout(() => { curtain.remove(); }, 800);
+        });
+      });
+    })();
+
     // 0. Scroll-triggered navbar (hidden at top, visible on scroll)
     (function () {
       const nav = document.getElementById('site-navbar');
