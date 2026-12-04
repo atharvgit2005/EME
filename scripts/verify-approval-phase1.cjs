@@ -30,8 +30,14 @@ for (const group of groups) {
   fs.writeFileSync(log, raw, { flag: 'wx' });
   const summary = raw.split('\n').filter(line => /^# (tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) /.test(line));
   if (run.status !== 0) {
-    const failedLines = raw.split('\n').filter(line => /^(not ok |  )/.test(line)).slice(0, 40).join('\n');
-    if (failedLines) process.stderr.write(`\n[${group.name} failures]\n${failedLines}\n`);
+    const lines = raw.split('\n');
+    const blocks = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (/^\s*not ok /.test(lines[i])) {
+        blocks.push(lines.slice(i, i + 16).join('\n'));
+      }
+    }
+    if (blocks.length) process.stderr.write(`\n[${group.name} failures]\n${blocks.slice(0, 5).join('\n---\n')}\n`);
   }
   results.push({ group: group.name, command: [process.execPath, ...args], cwd: group.cwd,
     exitCode: run.status, signal: run.signal, log, summary });
